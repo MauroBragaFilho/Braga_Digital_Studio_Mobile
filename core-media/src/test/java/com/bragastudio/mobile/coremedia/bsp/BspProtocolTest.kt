@@ -221,6 +221,20 @@ class BspProtocolTest {
         assertTrue(meta.getBoolean("rec"))
     }
 
+    /** E-2: o receptor rejeita a linha META inteira com bateria fora de 0..100 e derruba a sessão. */
+    @Test
+    fun metaOmitsBatteryWhenUnknownOrOutOfRange() {
+        for (invalid in listOf(-1, Int.MIN_VALUE, 101, Int.MAX_VALUE)) {
+            val meta = JSONObject(BspProtocol.meta(BspMeta(orientation = 90, battery = invalid, thermal = 1)))
+            assertFalse("bateria $invalid não vai no META", meta.has("battery"))
+            assertEquals("o resto do META continua", 90, meta.getInt("orientation"))
+            assertEquals(1, meta.getInt("thermal"))
+        }
+        assertFalse("padrão (-1) = desconhecida", JSONObject(BspProtocol.meta(BspMeta())).has("battery"))
+        assertEquals(0, JSONObject(BspProtocol.meta(BspMeta(battery = 0))).getInt("battery"))
+        assertEquals(100, JSONObject(BspProtocol.meta(BspMeta(battery = 100))).getInt("battery"))
+    }
+
     @Test
     fun senderReportMapsNtpToRtpForBothStreams() {
         val line = BspProtocol.senderReport(3_900_000_000L, 123, BspStreamReport(1, 90_000, 10, 2000), BspStreamReport(2, 48_000, 5, 900))

@@ -91,7 +91,11 @@ class BspManager @Inject constructor(
     companion object {
         private const val TAG = "BspManager"
         private const val TICK_MS = 500L
-        private const val LATENCY_MS = 80
+
+        // Piso de atraso anunciado no WELCOME: o receptor usa max(preset, latencyMs). Com 80, o preset
+        // "Baixa latência (40 ms)" do OBS ficava travado em 80; com 40, cada preset vale o próprio piso.
+        private const val LATENCY_MS = 40
+
         private const val KEYFRAME_INTERVAL_MS = 2_000
         private const val PREFS = "bdsm_bsp"
         private const val KEY_DEVICE_ID = "device_id"
@@ -255,8 +259,11 @@ class BspManager @Inject constructor(
         return base.copy(battery = batteryPercent(), thermal = thermalStatus())
     }
 
+    /** Percentual da bateria, ou -1 se desconhecido (falha ou valor fora de 0..100, ex.: Int.MIN_VALUE). */
     private fun batteryPercent(): Int = try {
-        (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager)
+            .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            .takeIf { it in BspProtocol.BATTERY_RANGE } ?: -1
     } catch (_: Exception) {
         -1
     }

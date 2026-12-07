@@ -12,7 +12,10 @@ package com.bragastudio.mobile.coremedia.bsp
  * quadros), os quadros NÃO-IDR em espera são descartados e [consumeOverflow] avisa para pedir um IDR.
  * Quadros IDR em espera são preservados.
  *
- * Seguro para 1 produtor e 1 consumidor (métodos sincronizados, trechos curtos).
+ * Seguro para 1 produtor e 1 consumidor (métodos sincronizados, trechos curtos). O consumidor pode
+ * tirar pacotes de quadros anteriores enquanto o produtor ainda empacota o quadro atual: por isso o
+ * quadro guarda os SLOTS dos seus pacotes ([frameSlots]), que não mudam quando a cabeça do anel anda
+ * ou o anel é compactado, em vez de uma posição relativa à cabeça.
  */
 class PacedPacketQueue(
     private val slotCount: Int,
@@ -38,8 +41,9 @@ class PacedPacketQueue(
     private var freeCount = slotCount
     private val scratch = IntArray(slotCount)
 
+    // slots dos pacotes do quadro em montagem, na ordem de envio (só os [framePackets] primeiros valem)
+    private val frameSlots = IntArray(slotCount)
     private var frameKey = false
-    private var frameFirstRingPos = 0
     private var framePackets = 0
     private var overflowed = false
 
@@ -53,9 +57,9 @@ class PacedPacketQueue(
     /** Marca o início de um quadro; [key] = é um IDR (não será descartado no overflow). */
     @Synchronized
     fun beginFrame(key: Boolean) {
+        if (framePackets > 0) dropUnfinishedFrame()
         frameKey = key
         framePackets = 0
-        frameFirstRingPos = size
     }
 
     /** Copia o pacote para um slot livre. Sem slot: conta como descarte e marca overflow. */
@@ -73,7 +77,7 @@ class PacedPacketQueue(
         dueNs[slot] = Long.MAX_VALUE // até o endFrame distribuir os horários
         ring[(head + size) % slotCount] = slot
         size++
-        framePackets++
+        frameSlots[framePackets++] = slot
     }
 
     /**
@@ -87,9 +91,8 @@ class PacedPacketQueue(
         if (n > 0) {
             val spread = frameIntervalNs / PACING_FRACTION_DIVISOR
             for (i in 0 until n) {
-                val pos = (head + frameFirstRingPos + i) % slotCount
                 // pacote i de n: espalhado de forma uniforme; o primeiro sai imediatamente
-                dueNs[ring[pos]] = nowNs + if (n == 1) 0L else spread * i / (n - 1)
+                dueNs[frameSlots[i]] = nowNs + if (n == 1) 0L else spread * i / (n - 1)
             }
         }
         if (size > 0 && nowNs - dueNs[ring[head]] > maxLagNs) {
@@ -98,7 +101,6 @@ class PacedPacketQueue(
         }
         if (overflowed) dropNonKeyFrames()
         framePackets = 0
-        frameFirstRingPos = size
     }
 
     /** true (e zera) se houve descarte/overflow desde a última consulta: o chamador deve pedir um IDR. */
@@ -137,8 +139,21 @@ class PacedPacketQueue(
         size = 0
         for (i in 0 until slotCount) free[i] = i
         freeCount = slotCount
+        framePackets = 0 // pacotes do quadro em montagem foram descartados junto
+    }
+
+    /**
+     * O quadro anterior nunca chegou ao [endFrame] (exceção no meio do empacotamento): os pacotes dele
+     * continuam com horário infinito e, se ficassem, travariam a fila (o IDR nem é descartado no
+     * overflow). Um quadro pela metade é inútil ao receptor: sai da fila e [consumeOverflow] pede um IDR.
+     * Os pacotes dele são os últimos do anel (nada entra depois deles e a thread de envio não os tira).
+     */
+    private fun dropUnfinishedFrame() {
+        size -= framePackets
+        for (i in 0 until framePackets) free[freeCount++] = frameSlots[i]
+        droppedPackets += framePackets
         framePackets = 0
-        frameFirstRingPos = 0
+        overflowed = true
     }
 
     /** Compacta o anel mantendo só os pacotes de quadros IDR (em ordem). Os demais voltam aos slots livres. */

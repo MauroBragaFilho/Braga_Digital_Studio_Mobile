@@ -114,7 +114,7 @@ class BspNetParams(
     val aead: Boolean,
 )
 
-/** Metadados lentos da fonte (4.2). */
+/** Metadados lentos da fonte (4.2). [battery] fora de 0..100 (ex.: -1) = desconhecida, não vai no META. */
 data class BspMeta(
     val orientation: Int = 0,
     val lens: String = "",
@@ -286,14 +286,24 @@ object BspProtocol {
 
     fun bye(): String = JSONObject().put("type", "BYE").toString()
 
-    fun meta(meta: BspMeta): String = JSONObject()
-        .put("type", "META")
-        .put("orientation", meta.orientation)
-        .put("lens", meta.lens)
-        .put("battery", meta.battery)
-        .put("rec", meta.rec)
-        .put("thermal", meta.thermal)
-        .toString()
+    /**
+     * META (4.2). A bateria só vai quando é um percentual válido: o receptor rejeita a linha inteira
+     * com valor fora de 0..100 (derrubava a sessão em ciclo de reconexão), e campo ausente = desconhecida.
+     */
+    fun meta(meta: BspMeta): String {
+        val o = JSONObject()
+            .put("type", "META")
+            .put("orientation", meta.orientation)
+            .put("lens", meta.lens)
+        if (meta.battery in BATTERY_RANGE) o.put("battery", meta.battery)
+        return o
+            .put("rec", meta.rec)
+            .put("thermal", meta.thermal)
+            .toString()
+    }
+
+    /** Faixa válida da bateria no META (o receptor rejeita qualquer outro valor). */
+    val BATTERY_RANGE = 0..100
 
     /** Relatório de remetente (mapeamento NTP <-> RTP, 6.1) enviado pelo controle a cada 1 s. */
     fun senderReport(ntpSec: Long, ntpFrac: Long, video: BspStreamReport, audio: BspStreamReport?): String {
