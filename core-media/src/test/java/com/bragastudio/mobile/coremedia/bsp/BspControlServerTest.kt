@@ -506,6 +506,62 @@ class BspControlServerTest {
         assertNull(server.sessionList().single().audioSsrc)
     }
 
+    // ---- Fase 2: NACK e FEC (0.2 item 1) ----------------------------------------------------
+
+    private fun phase2Source() {
+        val p = provider.params!!
+        provider.params = BspStreamParams(p.video, p.audio, BspNetParams(1200, 80, BspFec.DEFAULT_K, true, 7071, true, fecSsrc = 0xF0000001.toInt()), p.keyframeIntervalMs)
+    }
+
+    @Test
+    fun nackAndFecAreNegotiatedFromTheHelloCaps() {
+        phase2Source()
+        authority.pair("obs-2", "token-2")
+        val c1 = connect()
+        c1.send(hello(caps = """"caps":{"video":["h264"],"aead":true,"nack":true,"fec":true},"""))
+        val n1 = c1.readType("WELCOME").getJSONObject("net")
+        assertTrue(n1.getBoolean("nack"))
+        assertEquals(10, n1.getInt("fecK"))
+        assertEquals(0xF0000001L, n1.getLong("fecSsrc"))
+        assertEquals(98, n1.getInt("fecPt"))
+
+        val c2 = connect()
+        c2.send(hello(clientId = "obs-2", token = "token-2")) // caps sem nack/fec
+        val n2 = c2.readType("WELCOME").getJSONObject("net")
+        assertFalse(n2.getBoolean("nack"))
+        assertEquals(0, n2.getInt("fecK"))
+        assertFalse(n2.has("fecSsrc"))
+        assertFalse(n2.has("fecPt"))
+
+        val sessions = server.sessionList().associateBy { it.clientId }
+        assertTrue(sessions.getValue("obs-1").nack)
+        assertEquals(10, sessions.getValue("obs-1").fecK)
+        assertFalse(sessions.getValue("obs-2").nack)
+        assertEquals(0, sessions.getValue("obs-2").fecK)
+    }
+
+    @Test
+    fun onlyNackOrOnlyFecCanBeNegotiated() {
+        phase2Source()
+        val c = connect()
+        c.send(hello(caps = """"caps":{"video":["h264"],"aead":true,"fec":true},"""))
+        val n = c.readType("WELCOME").getJSONObject("net")
+        assertFalse(n.getBoolean("nack"))
+        assertEquals(10, n.getInt("fecK"))
+        assertTrue(n.has("fecSsrc"))
+    }
+
+    @Test
+    fun aSourceWithoutNackOrFecNeverOffersThem() {
+        // o FakeProvider padrão declara fecK = 0 e nack = false
+        val c = connect()
+        c.send(hello(caps = """"caps":{"video":["h264"],"aead":true,"nack":true,"fec":true},"""))
+        val n = c.readType("WELCOME").getJSONObject("net")
+        assertFalse(n.getBoolean("nack"))
+        assertEquals(0, n.getInt("fecK"))
+        assertFalse(n.has("fecSsrc"))
+    }
+
     // ---- Parada ---------------------------------------------------------------------------
 
     @Test

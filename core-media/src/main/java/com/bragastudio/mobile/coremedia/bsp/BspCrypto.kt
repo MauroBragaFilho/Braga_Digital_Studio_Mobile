@@ -150,6 +150,14 @@ class SequenceExtender {
         started = true
         return index
     }
+
+    /**
+     * Registra [seq] SÓ se o extensor já começou: mantém o índice em dia com pacotes do fluxo que não
+     * passaram por aqui (sessão pausada), sem fixar o rollover 0 antes do primeiro pacote de verdade.
+     */
+    fun advance(seq: Int) {
+        if (started) extend(seq)
+    }
 }
 
 /**
@@ -254,6 +262,18 @@ class BspStreamSealer(key: ByteArray, nonceSalt: ByteArray, private val ssrc: In
         cipher.updateAAD(packet, 0, RTP_HEADER_LEN)
         val n = cipher.doFinal(packet, RTP_HEADER_LEN, length - RTP_HEADER_LEN, out, RTP_HEADER_LEN)
         return RTP_HEADER_LEN + n
+    }
+
+    /**
+     * Pacote do fluxo que NÃO vai para esta sessão (pausada por STOP do receptor): só avança o índice
+     * estendido. O SSRC e o `seq` são comuns a todas as sessões (0.1 item 11); sem isto, depois de uma
+     * pausa de mais de 32768 pacotes com outra sessão transmitindo, o estimador voltaria um rollover e
+     * REPETIRIA nonces do GCM com a chave desta sessão. Antes do primeiro pacote cifrado não faz nada:
+     * o rollover 0 é o do primeiro pacote enviado (5.3).
+     */
+    fun skip(packet: ByteArray, length: Int) {
+        if (length < RTP_HEADER_LEN) return
+        extender.advance(((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF))
     }
 }
 

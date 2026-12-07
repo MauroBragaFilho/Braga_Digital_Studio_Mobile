@@ -2,7 +2,7 @@ package com.bragastudio.mobile.coremedia.bsp
 
 /** Mensagens do canal de retorno UDP (receptor -> fonte, `feedbackPort`), 6.1. */
 sealed class BspFeedbackMessage {
-    /** Relatório do receptor (a cada 250 ms). Na Fase 1 só alimenta as estatísticas. */
+    /** Relatório do receptor (a cada 250 ms): estatísticas, FEC sob demanda e bitrate adaptativo (0.2 itens 5 a 7). */
     data class Report(
         val tsMs: Long,
         val highestSeqVideo: Int,
@@ -17,7 +17,7 @@ sealed class BspFeedbackMessage {
         val videoLossPercent: Float get() = lossFracVideo * 100f / 255f
     }
 
-    /** Retransmissão seletiva (RTCP Generic NACK). FASE 2: é lido e validado, mas ainda ignorado. */
+    /** Retransmissão seletiva (RTCP Generic NACK): `baseSeq` e o bit i do `bitmask` = `baseSeq+i+1` (0.2 item 4). */
     data class Nack(val ssrc: Long, val baseSeq: Int, val bitmask: Int) : BspFeedbackMessage()
 
     /** Pedido de quadro-chave (IDR). */

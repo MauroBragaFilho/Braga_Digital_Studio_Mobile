@@ -74,6 +74,10 @@ class BspHello(
     val aead: Boolean?,
     val udpPort: Int?,
     val proof: ByteArray,
+    /** `caps.nack` (0.2 item 1): ausente = false. */
+    val nack: Boolean = false,
+    /** `caps.fec` (0.2 item 1): ausente = false. */
+    val fec: Boolean = false,
 )
 
 /** Resultado da leitura de um HELLO. */
@@ -105,6 +109,10 @@ class BspAudioParams(
     val config: ByteArray,
 )
 
+/**
+ * Bloco `net` do WELCOME. No provedor da fonte, [fecK] e [nack] dizem o que a fonte SUPORTA; o servidor
+ * de controle os cruza com o `caps` do HELLO (0.2 item 1). [fecSsrc] e [fecPt] só vão com `fecK > 0`.
+ */
 class BspNetParams(
     val mtu: Int,
     val latencyMs: Int,
@@ -112,6 +120,8 @@ class BspNetParams(
     val nack: Boolean,
     val feedbackPort: Int,
     val aead: Boolean,
+    val fecSsrc: Int = 0,
+    val fecPt: Int = BspFec.PAYLOAD_TYPE,
 )
 
 /** Metadados lentos da fonte (4.2). [battery] fora de 0..100 (ex.: -1) = desconhecida, não vai no META. */
@@ -187,8 +197,11 @@ object BspProtocol {
         val video = stringList(caps?.optJSONArray("video"))
         val audio = if (caps?.has("audio") == true) stringList(caps.optJSONArray("audio")) else null
         val aead = if (caps?.has("aead") == true) caps.optBoolean("aead", true) else null
+        // Fase 2 (0.2 item 1): campo ausente = false
+        val nack = caps?.optBoolean("nack", false) == true
+        val fec = caps?.optBoolean("fec", false) == true
         val udpPort = msg.optInt("udpPort", -1).takeIf { it in MIN_UDP_PORT..MAX_UDP_PORT }
-        return HelloParse.Ok(BspHello(clientId, clientName, nonce, video, audio, aead, udpPort, proof))
+        return HelloParse.Ok(BspHello(clientId, clientName, nonce, video, audio, aead, udpPort, proof, nack, fec))
     }
 
     const val MIN_UDP_PORT = 1024
@@ -261,16 +274,19 @@ object BspProtocol {
                     .put("config", encode(audio.config)),
             )
         }
-        o.put(
-            "net",
-            JSONObject()
-                .put("mtu", net.mtu)
-                .put("latencyMs", net.latencyMs)
-                .put("fecK", net.fecK)
-                .put("nack", net.nack)
-                .put("feedbackPort", net.feedbackPort)
-                .put("aead", net.aead),
-        )
+        val n = JSONObject()
+            .put("mtu", net.mtu)
+            .put("latencyMs", net.latencyMs)
+            .put("fecK", net.fecK)
+            .put("nack", net.nack)
+            .put("feedbackPort", net.feedbackPort)
+            .put("aead", net.aead)
+        if (net.fecK > 0) {
+            // 0.2 item 1: com FEC negociado, o SSRC (u32) e o PT do fluxo de paridade
+            n.put("fecSsrc", net.fecSsrc.toLong() and 0xFFFFFFFFL)
+            n.put("fecPt", net.fecPt)
+        }
+        o.put("net", n)
         o.put("keyframeIntervalMs", keyframeIntervalMs)
         o.put("auth", JSONObject().put("proof", encode(sourceProof)))
         return o.toString()

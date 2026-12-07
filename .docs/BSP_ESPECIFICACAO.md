@@ -4,18 +4,19 @@ Status: **RASCUNHO** (2026-10-07). Documento normativo para o desenvolvimento do
 
 Palavras-chave **DEVE**, **NÃO DEVE**, **DEVERIA**, **PODE** têm o sentido usual de especificações (RFC 2119).
 
-## 0. Estado atual (2026-10-07): Fase 1 da FONTE implementada; receptor do OBS pendente
+## 0. Estado atual (2026-12-07): Fases 1 e 2 implementadas na fonte e no receptor do OBS
 
 **O que existe no app** (módulo `core-media/.../bsp/`, `domain/BspManager.kt`, tela "BSP" em `feature-settings`; ver `ARQUITETURA.md`, seção "BSP v2"):
 - O celular é **servidor descobrível** (v2): anuncia `_bsp._tcp` (NSD) com os registros TXT da seção 3 **somente com o BSP habilitado**; escuta o controle TCP (porta 7070; se ocupada, uma porta livre, anunciada no mDNS); autentica por **HELLO com prova HMAC do `Kt`** do pareamento do BDSM Link (4 s para provar, máx. 2 sessões, 20 mensagens/s, linha de até 8 KiB); responde `WELCOME`, espera `READY` e então envia a mídia por UDP para `IP do TCP : udpPort`.
 - Vídeo: `MediaCodec` H.264 por `Surface` (CBR, sem B-frames, GOP de 2 s), RTP com STAP-A (SPS+PPS antes de cada IDR), FU-A, payload <= 1200 B. Áudio: AAC-LC 48 kHz estéreo 96 kbps (RFC 3640 AAC-hbr, PT 97) alimentado pelo mesmo PCM do `AudioRecord` e pelo mesmo relógio de captura do vídeo; SR (NTP <-> RTP) a cada 1 s pelo controle. Criptografia **AES-128-GCM** (HKDF-SHA256) com janela anti-repetição; pacing em até 1/3 do intervalo do quadro; DSCP por `setTrafficClass`; fila limitada com descarte de quadros não-IDR.
-- Retorno UDP na `feedbackPort` (padrão 7071): **PLI** (IDR, no máximo 1 por 500 ms) e **REPORT** (só alimenta as estatísticas). NACK, FEC e bitrate adaptativo: **Fase 2, não implementados** (há pontos de extensão em `BspFeedbackListener.onNack/onSrEcho`).
+- Retorno UDP na `feedbackPort` (padrão 7071): **PLI** (IDR, no máximo 1 por 500 ms), **REPORT** e **NACK**.
+- **Fase 2 (2026-12-07; regras na 0.2):** retransmissão por NACK (anel de 250 ms por sessão, teto de 15%: `BspRetransmit.kt`), FEC XOR sob demanda (PT 98, SSRC próprio: `BspFec.kt`) e bitrate adaptativo com teto térmico (`BspBitrateController.kt`, via `MediaCodec.setParameters`). No receptor (Braga Link, `core/bsp_recovery.*`): NACK por prazo, reconstrução pela FEC e `delayGradUs` real no REPORT. No simulador da fonte (`bsp_source_sim.py`), com 3% de perda, 5% de reordenação e jitter de 15 ms, a entrega de quadros subiu de 21–42% (sem recuperação) para 90–99% (NACK + FEC), em 5 sementes.
 - O v1 (cliente TCP que o usuário apontava para um IP) foi **removido**; nunca teve receptor.
-- Receptor de teste: `Braga Link/scripts-python/bsp_receiver_sim.py` (Python). **Não há ainda receptor no plugin do OBS.**
+- Receptor: fonte **BDSM (BSP)** do plugin do OBS (Braga Link v1.1.0 em diante); receptor de teste em Python: `Braga Link/scripts-python/bsp_receiver_sim.py`.
 
 **Ciclo de vida (inalterado):** o BSP NÃO segura câmera nem microfone. Os quadros (e o PCM) só existem enquanto a sessão de captura estiver de pé: Monitor visível ou REC, como no NDI. Com o BSP habilitado e o Monitor fechado o serviço fica no ar (anúncio, controle, sessões), mas não há vídeo; os receptores recebem `STOP {reason:"monitor_closed"}` e, ao abrir o Monitor, `START` e um IDR.
 
-**NÃO verificado em aparelho** (ver o relatório da implementação): transmissão ponta a ponta com um receptor autenticado (exige o token do pareamento), latência, consumo, perda real em Wi-Fi.
+**NÃO verificado em aparelho** (ver o relatório da implementação): transmissão ponta a ponta com um receptor autenticado (exige o token do pareamento), latência, consumo, perda real em Wi-Fi. A Fase 2 só foi medida contra o simulador em loopback: o comportamento do NACK, da FEC e do controlador de bitrate em Wi-Fi real e o efeito de `setParameters` em cada codificador ainda precisam de teste em aparelho.
 
 ### 0.1 Esclarecimentos e desvios desta implementação (nada foi mudado em silêncio)
 
@@ -29,16 +30,91 @@ A especificação deixa pontos em aberto ou inconsistentes; as escolhas abaixo v
 6. **HEARTBEAT.** A fonte envia `HEARTBEAT {id,ts}` a cada 1 s e mede o RTT no `HEARTBEAT_ACK`; também responde ao `HEARTBEAT` do receptor com um ACK que ecoa `id` e `ts`. Queda após 5 s sem **nenhuma** mensagem do receptor.
 7. **START/STOP** valem nos dois sentidos: a fonte avisa a pausa/retomada (`STOP {reason:"monitor_closed"}` / `START`); o receptor pode enviar `STOP`/`START` para pausar/retomar a mídia só para ele.
 8. **Anúncio.** O TXT só diz o que existe: `vc=h264` e `ac=aac` (HEVC e Opus são previstos, não implementados); `st=idle|live` muda quando entra/sai receptor pronto (re-registro do NSD).
-9. **WELCOME na Fase 1:** `net.nack=false`, `net.fecK=0`; `video.sps/pps` são **omitidos** se o encoder ainda não os produziu (sem quadros, p.ex. Monitor fechado). O receptor os obtém no fluxo: STAP-A antes de cada IDR (5.2).
+9. **WELCOME na Fase 1:** `net.nack=false`, `net.fecK=0` (na Fase 2, conforme o `caps` do HELLO: 0.2 item 1); `video.sps/pps` são **omitidos** se o encoder ainda não os produziu (sem quadros, p.ex. Monitor fechado). O receptor os obtém no fluxo: STAP-A antes de cada IDR (5.2).
 10. **Mídia sem criptografia.** `caps.aead=false` é recusado com `ERROR FORMAT` salvo se o usuário ligar "Permitir sem criptografia" nos detalhes da tela BSP (padrão desligado). Motivo: o HELLO só prova `nonceR`; sem esta trava, quem repetisse um HELLO capturado e pedisse `aead=false` receberia vídeo em claro.
-11. **Sessões.** SSRC de vídeo/áudio e o espaço de `seq` são os mesmos para todas as sessões (um por execução); cada sessão tem **chave própria**, então não há reuso de nonce. Um cliente que reconecta **substitui** a sessão antiga dele (a queda pode não ter sido percebida), em vez de ocupar uma segunda vaga. No máximo 4 conexões TCP abertas ao mesmo tempo (2 sessões + 2 em autenticação).
+11. **Sessões.** SSRC de vídeo/áudio e o espaço de `seq` são os mesmos para todas as sessões (um por execução); cada sessão tem **chave própria**, então não há reuso de nonce. **Sessão pausada pelo receptor (STOP):** ela não recebe pacotes, mas o índice do nonce dela acompanha o fluxo: a fonte registra o `seq` de cada pacote que não enviou a ela (corrigido em 2026-12-07; antes, uma pausa de mais de 32768 pacotes com outra sessão transmitindo fazia o rollover estimado voltar e **repetia nonces do GCM**). Consequência para o receptor que pede STOP: ao pedir START, o índice pode ter saltado mais de 32768 pacotes; se a mídia não autenticar, ele deve tentar os rollovers seguintes ou reconectar. O plugin do OBS e o receptor de teste em Python não usam STOP. Um cliente que reconecta **substitui** a sessão antiga dele (a queda pode não ter sido percebida), em vez de ocupar uma segunda vaga. No máximo 4 conexões TCP abertas ao mesmo tempo (2 sessões + 2 em autenticação).
 12. **Pacing.** O primeiro pacote do quadro sai na hora e os demais se distribuem linearmente em 1/3 do intervalo do quadro (fps); fila de 1024 pacotes de vídeo; se o mais antigo atrasar mais de 2 quadros, descartam-se os quadros não-IDR em espera e pede-se um IDR. Vídeo e áudio usam **dois sockets** (DSCP AF41 e EF) com portas de origem diferentes e o mesmo destino `udpPort`.
 13. **Relógio A/V.** Os timestamps RTP de vídeo (90 kHz) e áudio (48 kHz) saem do mesmo eixo de captura (`System.nanoTime`); o PTS do codec de vídeo é convertido se vier do relógio BOOTTIME. O atraso de priming do encoder AAC (~21 ms) **não é compensado** (medir na Fase 2).
 14. **Quando há quadros.** A regra da spec ("só com o Monitor visível") é herdada do ciclo de vida do app: há quadros enquanto a sessão de captura estiver viva (Monitor, REC, ou o preview de Ajustes/LUT, que abre a câmera mas nunca o microfone). O áudio só existe com Monitor visível ou REC.
-15. **Bitrate (Fase 1, fixo):** 10 Mbps em 1080p, proporcional à área, limitado a 4 a 25 Mbps. O teto "escolhido pelo usuário" e o controlador adaptativo são da Fase 2.
+15. **Bitrate (Fase 1, fixo):** 10 Mbps em 1080p, proporcional à área, limitado a 4 a 25 Mbps. Na Fase 2 esse valor é o **teto** do controlador adaptativo (0.2 item 7); o WELCOME continua informando-o em `bitrateKbps`. O teto "escolhido pelo usuário" ainda não existe.
 16. **v1 removido** (12 pedia mantê-lo atrás de um interruptor até o v2 ter receptor): custo de manter dois controles > benefício, pois o v1 nunca teve receptor e usava outro papel (cliente).
 17. **Retorno sem autenticação** (limite honesto): só se aceitam datagramas de IPs de sessões prontas; PLI é limitado a 1 por 500 ms. **Repetição de HELLO:** a prova cobre só `nonceR`; repetir um HELLO capturado abre uma sessão cuja mídia é cifrada com chave derivada de `nonceS` novo (ilegível para o atacante) mas gasta uma vaga e banda. Mitigação sugerida para a Fase 2: desafio do servidor antes da prova (nonce da fonte primeiro).
 18. **Tela:** o módulo "BSP" fica em Ajustes > Módulos (placement `MORE`), fora da barra e do Início, enquanto o receptor do OBS não existe.
+
+### 0.2 Fase 2: decisões de protocolo para NACK, FEC e bitrate (2026-12-07)
+
+Pontos que as seções 6 e 7 deixavam em aberto. Fonte (BDSM) e receptor (Braga Link) seguem exatamente estas regras.
+
+1. **Negociação.**
+   - O receptor declara `caps.nack` e `caps.fec` no HELLO. Se o campo não vier, vale `false`.
+   - A fonte responde no WELCOME:
+     - `net.nack = caps.nack`;
+     - `net.fecK = 10` se `caps.fec`, senão 0;
+     - com `fecK > 0`, também `net.fecSsrc` (u32) e `net.fecPt = 98`.
+   - O `fecK` do WELCOME diz o tamanho de grupo **quando o FEC estiver ativo**. O FEC só é enviado sob demanda (item 5).
+2. **Fluxo de FEC.**
+   - **SSRC próprio** (`fecSsrc`): é aleatório por execução, como o de vídeo e o de áudio, e comum a todas as sessões. Tem **numeração `seq` própria** e PT 98.
+   - O AEAD é o mesmo dos outros fluxos. O nonce usa o `fecSsrc`, então nunca colide com o vídeo.
+   - Motivo: dividir o `seq` do vídeo com o FEC criaria lacunas falsas na numeração do vídeo. Usar o mesmo SSRC com outra numeração repetiria nonces do GCM.
+   - No pacote FEC, o `timestamp` RTP é o do último pacote protegido e M = 0.
+   - A numeração `seq` do FEC é **por sessão**: cada sessão vê uma sequência contínua, mesmo com o FEC ligado e desligado em momentos diferentes em cada uma. Um salto de mais de 32768 faria o estimador de rollover (5.3) errar o índice do nonce.
+   - O datagrama FEC pode ter até 1238 bytes (12 de RTP + 10 de cabeçalho + 1200 de paridade + 16 de tag), acima do `net.mtu` mas dentro dos 1252 da seção 5.1.
+3. **Payload do FEC** (texto claro antes do AEAD, **big-endian**, como o RTP). Cabeçalho de 10 bytes:
+   - `baseSeq u16`;
+   - `K u8` (1..16): os protegidos são os vídeos `baseSeq .. baseSeq+K-1`, com volta em 65536;
+   - `lengthRecovery u16`: XOR dos tamanhos dos payloads RTP em claro;
+   - `tsRecovery u32`: XOR dos timestamps;
+   - `mRecovery u8`: XOR dos bits M, no bit 0.
+   - Depois vem a paridade: o XOR dos K payloads em claro, cada um completado com zeros até o maior. O tamanho da paridade é o do maior payload.
+   - **Grupo:** só pacotes de vídeo originais (PT 96, nunca retransmissões). O grupo fecha ao juntar `fecK` pacotes **ou no fim de um quadro** (M = 1), o que vier antes. Assim a recuperação nunca espera o quadro seguinte, e o `K` do cabeçalho pode ser menor que o `fecK`.
+   - O pacote FEC sai logo depois do último pacote do grupo.
+   - **Recuperação** (exatamente 1 faltando no grupo):
+     - payload = paridade XOR os outros, cortado em `lengthRecovery` XOR os outros tamanhos;
+     - `ts` e M são recuperados da mesma forma;
+     - PT 96 e SSRC de vídeo.
+   - **Vetor de referência (os dois lados testam):**
+     - Entrada (seq, ts, M, payload):
+       - 65534, `0x11223344`, 1, `010203`;
+       - 65535, `0x55667788`, 0, `0a0b0c0d0e`;
+       - 0, `0x55667788`, 1, `ff`.
+     - Payload FEC esperado: `fffe0300071122334400f4090f0d0e`.
+4. **NACK.**
+   - Formato de 6.1, tipo 2: `ssrc u32`, `baseSeq u16` e `bitmask u16`, todos little-endian como o resto do retorno. O bit i do `bitmask` = `baseSeq+i+1` também perdido (RTCP Generic NACK, PID+BLP).
+   - Vale para os SSRC de vídeo e de áudio, nunca para o de FEC.
+   - **Fonte:**
+     - Guarda, por sessão, os datagramas **já cifrados** dos últimos 250 ms (vídeo e áudio).
+     - O NACK reenvia o datagrama idêntico. Se o pacote já saiu do anel, ignora.
+     - As retransmissões de uma sessão ficam em no máximo **15% dos bytes enviados a ela no último 1 s** (mídia, FEC e as próprias retransmissões). Acima disso, ignora o NACK (o resto dele também).
+     - Se o teto barrar NACKs por mais de 500 ms seguidos, pede um IDR ao codificador, respeitando o limite do PLI (1 por 500 ms).
+   - **Receptor:**
+     - O "instante de reprodução" de um pacote faltante é o instante em que o receptor **desiste da lacuna**: chegada do 1º pacote depois dela + espera de reordenação. Depois disso, o pacote já não serve.
+     - Só manda NACK se `prazo − agora > RTT/2 + 5 ms`, com no máximo 2 NACKs por pacote, intervalo mínimo de `RTT + 10 ms` e teto de 200 pacotes/s.
+     - O RTT é o suavizado do HEARTBEAT; vale 10 ms até a primeira medida.
+     - Com `net.nack`, a janela de reordenação do vídeo passa de 64 para 512 pacotes. Quem limita é o tempo de espera; com 64, a 10–25 Mbps a janela estourava antes de a retransmissão chegar.
+5. **FEC sob demanda (fonte, por sessão).**
+   - Liga quando um REPORT traz `lossFracV > 1%` (≥ 3/255).
+   - Desliga depois de 10 s seguidos de REPORTs com `lossFracV < 0,5%` (≤ 1/255).
+   - O gerador de paridade é um só, compartilhado; o pacote FEC só vai às sessões com o FEC ligado.
+   - Usa todos os REPORTs, inclusive os sem mídia (`recvKbps == 0`).
+6. **REPORT (6.1), semântica na Fase 2.**
+   - **`lossFracV`/`lossFracA`:** perda **antes da recuperação** no intervalo de 250 ms, ou seja, pacotes que faltavam quando a lacuna foi vista. Isso soma os perdidos de vez e os recuperados por NACK ou FEC.
+     - Motivo: o FEC e o controlador de bitrate precisam da perda do canal. A perda depois da recuperação faria o FEC liga-desliga oscilar.
+     - Sem NACK nem FEC, o valor é igual ao da Fase 1.
+   - **`delayGradUs` (i16):** tendência do atraso relativo de chegada.
+     - Atraso relativo = chegada − tempo RTP do **1º pacote de cada quadro de vídeo**.
+     - Valor = diferença entre a média desta janela de 250 ms e a da anterior, suavizada (EWMA 1/2), em µs.
+     - Zona morta: abaixo de ±1000 µs, vai 0. Limite: ±32767.
+     - Positivo = fila crescendo. Sem quadros na janela, vai 0 e a referência reinicia.
+7. **Bitrate adaptativo (fonte).** Segue a seção 7 com estas precisões:
+   - **Piso:** 2 Mbps a 1080p, proporcional à área como o padrão (mínimo de 1 Mbps).
+   - **Teto:** o bitrate configurado da sessão de vídeo (padrão da Fase 1).
+   - **Redução:** `lossFracV > 5%` (≥ 13/255), ou `delayGradUs > 0` em 2 REPORTs seguidos, ou `bufferMs < 20`.
+   - **Aumento:** 12 REPORTs seguidos com `lossFracV == 0` e `delayGradUs ≤ 0`.
+   - **Codificador compartilhado:** reduz se **qualquer** sessão pedir; aumenta só se **todas** as sessões prontas permitirem.
+   - **REPORT sem mídia** (`recvKbps == 0`, sessão pausada): é ignorado pelo controlador.
+   - **Térmico:** `MODERATE` faz teto × 0,7; `SEVERE` ou pior, × 0,5. O estado vai no campo `thermal` do META.
+   - **IDR por redução brusca:** se as reduções **por rede** passarem de 30% numa janela de 5 s, pede um IDR (limite do PLI). Reduções térmicas não contam.
+   - **Ritmo do aumento:** a contagem de 12 REPORTs limpos não zera depois de um aumento; com o canal limpo, sobe 5% por segundo (limite de 1 mudança por segundo). Uma sessão sem REPORT válido há mais de 2 s não impede o aumento.
 
 ## 1. Objetivos e não objetivos
 

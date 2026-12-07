@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.edit
@@ -13,8 +14,10 @@ import com.bragastudio.mobile.coremedia.bsp.AacConfig
 import com.bragastudio.mobile.coremedia.bsp.BspAdvert
 import com.bragastudio.mobile.coremedia.bsp.BspAudioParams
 import com.bragastudio.mobile.coremedia.bsp.BspAuthority
+import com.bragastudio.mobile.coremedia.bsp.BspBitrateController
 import com.bragastudio.mobile.coremedia.bsp.BspControlServer
 import com.bragastudio.mobile.coremedia.bsp.BspDiscovery
+import com.bragastudio.mobile.coremedia.bsp.BspFec
 import com.bragastudio.mobile.coremedia.bsp.BspFeedbackListener
 import com.bragastudio.mobile.coremedia.bsp.BspFeedbackMessage
 import com.bragastudio.mobile.coremedia.bsp.BspFeedbackReceiver
@@ -69,6 +72,16 @@ data class BspStats(
     val jitterMs: Int = 0,
     /** Maior RTT entre as sessões prontas. */
     val rttMs: Long = 0L,
+    /** Bitrate atual do codificador (controlador adaptativo), em kbps. */
+    val videoBitrateKbps: Int = 0,
+    /** NACKs recebidos desde o início da transmissão (todas as sessões). */
+    val nacksReceived: Long = 0L,
+    /** Pacotes reenviados por NACK. */
+    val packetsRetransmitted: Long = 0L,
+    /** NACKs ignorados pelo teto de 15% de retransmissão. */
+    val nacksCapped: Long = 0L,
+    /** Sessões com o FEC ligado agora. */
+    val fecSessions: Int = 0,
 )
 
 /**
@@ -164,6 +177,11 @@ class BspManager @Inject constructor(
     private var frameFps = 30
     private var bitrateKbps = 0
 
+    /** Controlador de bitrate adaptativo (seção 7); existe enquanto o BSP está ativo. */
+    @Volatile private var bitrateController: BspBitrateController? = null
+    private val bitrateApplyLock = Any()
+    private var appliedBitrateBps = 0
+
     @Volatile private var lastReport: BspFeedbackMessage.Report? = null
 
     @Volatile private var lastReportAtMs = 0L
@@ -202,13 +220,16 @@ class BspManager @Inject constructor(
             } else {
                 null
             }
+            // o que a FONTE suporta; o servidor cruza com o `caps` de cada HELLO (0.2 item 1)
             val net = BspNetParams(
                 mtu = H264RtpPacketizer.MAX_RTP_PAYLOAD,
                 latencyMs = LATENCY_MS,
-                fecK = 0,
-                nack = false, // Fase 2
+                fecK = BspFec.DEFAULT_K,
+                nack = true,
                 feedbackPort = feedback?.port ?: 0,
                 aead = true,
+                fecSsrc = p.fecSsrc,
+                fecPt = BspFec.PAYLOAD_TYPE,
             )
             return BspStreamParams(video, audio, net, KEYFRAME_INTERVAL_MS)
         }
@@ -224,8 +245,17 @@ class BspManager @Inject constructor(
             } else {
                 null
             }
+            val fecSealer = if (session.fecK > 0 && session.aead && keys != null) BspStreamSealer(keys.key, keys.nonceSalt, p.fecSsrc) else null
             session.wipeKeys() // as chaves vivem só nos cifradores
-            val target = BspMediaTarget(session.id, session.mediaTarget(), videoSealer, audioSealer)
+            val target = BspMediaTarget(
+                session.id,
+                session.mediaTarget(),
+                videoSealer,
+                audioSealer,
+                nack = session.nack,
+                fec = session.fecK > 0,
+                fecSealer = fecSealer,
+            )
             target.paused = session.receiverPaused
             p.addTarget(target)
             acquireWifiLock()
@@ -239,24 +269,69 @@ class BspManager @Inject constructor(
 
         override fun onSessionClosed(session: BspSession) {
             pipeline?.removeTarget(session.id)
+            bitrateController?.removeSession(session.id)
             if (server?.sessionList()?.none { it.ready } != false) releaseWifiLock()
         }
     }
 
+    /**
+     * Retorno UDP (thread `bsp-feedback`). A sessão é identificada pelo IP de origem, como no PLI; com
+     * duas sessões do mesmo IP o pedido vale para as duas (limite: o retorno não carrega o `sessionId`).
+     */
     private val feedbackListener = object : BspFeedbackListener {
         override fun onReport(from: InetAddress, report: BspFeedbackMessage.Report) {
             lastReport = report
             lastReportAtMs = System.currentTimeMillis()
+            val p = pipeline ?: return
+            // FEC sob demanda por sessão (0.2 item 5); relógio monotônico: um ajuste do relógio de parede
+            // não pode encurtar nem esticar os 10 s de calma
+            p.onLossReport(from, report.lossFracVideo, SystemClock.elapsedRealtime())
+            // bitrate adaptativo (seção 7): um estado por sessão pronta desse IP
+            val ctl = bitrateController ?: return
+            val srv = server ?: return
+            var changed = false
+            for (s in srv.sessionList()) {
+                if (s.ready && s.remoteAddress == from) changed = ctl.onReport(s.id, report) || changed
+            }
+            if (changed) applyBitrate()
+            if (ctl.consumeKeyframeRequest()) p.requestKeyframeLimited()
         }
 
         override fun onPli(from: InetAddress, pli: BspFeedbackMessage.Pli) {
             pipeline?.requestKeyframeLimited()
         }
+
+        override fun onNack(from: InetAddress, nack: BspFeedbackMessage.Nack) {
+            // só enfileira e acorda a thread de envio; o anel é dela (0.2 item 4)
+            pipeline?.onNack(from, nack)
+        }
     }
 
-    private fun currentMeta(): BspMeta {
+    /**
+     * Leva o bitrate atual do controlador ao encoder. Lê o valor DENTRO da trava: com o REPORT (retorno)
+     * e o térmico (laço) mudando ao mesmo tempo, a última aplicação é sempre a do valor mais novo.
+     */
+    private fun applyBitrate() {
+        val ctl = bitrateController ?: return
+        val p = pipeline ?: return
+        synchronized(bitrateApplyLock) {
+            val bps = ctl.bitrateBps
+            if (bps == appliedBitrateBps) return
+            appliedBitrateBps = bps
+            p.setVideoBitrate(bps)
+            Log.i(TAG, "Bitrate de vídeo BSP: ${bps / 1000} kbps (teto ${ctl.ceilingBps / 1000} kbps, térmico ${ctl.thermalStatus})")
+        }
+    }
+
+    /** Estado térmico novo para o controlador (teto × 0,7 em MODERATE, × 0,5 em SEVERE ou pior). */
+    private fun applyThermal(status: Int) {
+        val ctl = bitrateController ?: return
+        if (ctl.onThermalStatus(status)) applyBitrate()
+    }
+
+    private fun currentMeta(thermal: Int = thermalStatus()): BspMeta {
         val base = metaSource.current()
-        return base.copy(battery = batteryPercent(), thermal = thermalStatus())
+        return base.copy(battery = batteryPercent(), thermal = thermal)
     }
 
     /** Percentual da bateria, ou -1 se desconhecido (falha ou valor fora de 0..100, ex.: Int.MIN_VALUE). */
@@ -303,11 +378,19 @@ class BspManager @Inject constructor(
         frameFps = fps
         val bitrateBps = bitrateBpsFor(width, height)
         bitrateKbps = bitrateBps / 1000
+        // o configurado é o teto; o controlador começa nele e desce/sobe pelos REPORTs (seção 7)
+        bitrateController = BspBitrateController(
+            bitrateBps,
+            BspBitrateController.floorBpsFor(width, height),
+            clockMs = SystemClock::elapsedRealtime, // monotônico: o limite de 1 mudança/s não trava se o relógio de parede voltar
+        )
+        synchronized(bitrateApplyLock) { appliedBitrateBps = bitrateBps }
 
         val p = BspMediaPipeline(errorSink = { reportError(it) })
         pipeline = p
         return try {
             val surface = p.start(width, height, fps, bitrateBps)
+            applyThermal(thermalStatus())
 
             val srv = BspControlServer(authority, provider, sessionListener)
             val fb = BspFeedbackReceiver(feedbackListener) { from -> srv.sessionList().any { it.ready && it.remoteAddress == from } }
@@ -387,7 +470,10 @@ class BspManager @Inject constructor(
             tick++
             val p = pipeline ?: continue
             if (anyReady && srv.sessionList().any { it.ready }) {
-                val meta = currentMeta()
+                // térmico lido uma vez por volta: vai ao controlador (teto) e ao META (`thermal`)
+                val thermal = thermalStatus()
+                applyThermal(thermal)
+                val meta = currentMeta(thermal)
                 if (meta != lastMeta) {
                     lastMeta = meta
                     srv.broadcast(BspProtocol.meta(meta))
@@ -406,7 +492,18 @@ class BspManager @Inject constructor(
                 lastFrames = frames
                 val report = lastReport?.takeIf { System.currentTimeMillis() - lastReportAtMs < REPORT_STALE_MS }
                 val rtt = srv.sessionList().filter { it.ready }.maxOfOrNull { it.rttMs } ?: 0L
-                _stats.value = BspStats(mbps, fps, report?.videoLossPercent ?: 0f, report?.jitterMs ?: 0, rtt)
+                _stats.value = BspStats(
+                    bitrateMbps = mbps,
+                    fps = fps,
+                    lossPercent = report?.videoLossPercent ?: 0f,
+                    jitterMs = report?.jitterMs ?: 0,
+                    rttMs = rtt,
+                    videoBitrateKbps = (bitrateController?.bitrateBps ?: 0) / 1000,
+                    nacksReceived = p.nacksReceived,
+                    packetsRetransmitted = p.packetsRetransmitted,
+                    nacksCapped = p.nacksCapped,
+                    fecSessions = p.fecActiveSessions,
+                )
                 if (anyReady) sendSenderReport(srv, p, now)
             }
         }
@@ -475,6 +572,7 @@ class BspManager @Inject constructor(
         jobs.clear()
         pipeline?.stop()
         pipeline = null
+        bitrateController = null
         releaseWifiLock()
         lastReport = null
         _receivers.value = emptyList()

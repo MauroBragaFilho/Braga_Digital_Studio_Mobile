@@ -108,6 +108,52 @@ class BspProtocolTest {
         assertEquals(50000, BspProtocol.readyPort(JSONObject("""{"type":"READY","udpPort":50000}""")))
     }
 
+    // ---- Fase 2: negociação de NACK e FEC (0.2 item 1) ---------------------------------
+
+    private fun helloWithCaps(caps: String?): BspHello {
+        val capsField = if (caps == null) "" else "\"caps\":$caps,"
+        val json = "{\"type\":\"HELLO\",\"protocolVersion\":2,\"clientId\":\"a\",\"nonce\":\"${b64.encodeToString(nonce16)}\",$capsField" +
+            "\"auth\":{\"scheme\":\"link-token\",\"proof\":\"${b64.encodeToString(proof32)}\"}}"
+        return (parse(json) as HelloParse.Ok).hello
+    }
+
+    @Test
+    fun helloCapsNackAndFecAreReadAndDefaultToFalse() {
+        val full = (parse(helloJson()) as HelloParse.Ok).hello
+        assertTrue(full.nack)
+        assertTrue(full.fec)
+        val none = helloWithCaps(null)
+        assertFalse("sem caps: false", none.nack)
+        assertFalse(none.fec)
+        val noFields = helloWithCaps("""{"video":["h264"],"aead":true}""")
+        assertFalse("caps sem os campos: false", noFields.nack)
+        assertFalse(noFields.fec)
+        val mixed = helloWithCaps("""{"nack":false,"fec":true}""")
+        assertFalse(mixed.nack)
+        assertTrue(mixed.fec)
+        val wrongType = helloWithCaps("""{"nack":1,"fec":[true]}""")
+        assertFalse("tipo inválido = ausente", wrongType.nack)
+        assertFalse(wrongType.fec)
+    }
+
+    @Test
+    fun welcomeCarriesNackFecKAndTheFecStreamOnlyWhenFecIsOn() {
+        val video = BspVideoParams(1920, 1080, 30, 10_000, 1, 96, null, null, 0)
+        val on = JSONObject(BspProtocol.welcome(1, "x", nonce16, video, null, BspNetParams(1200, 40, 10, true, 7071, true, fecSsrc = -5, fecPt = 98), 2000, proof32))
+            .getJSONObject("net")
+        assertTrue(on.getBoolean("nack"))
+        assertEquals(10, on.getInt("fecK"))
+        assertEquals("u32 sem sinal", 4294967291L, on.getLong("fecSsrc"))
+        assertEquals(98, on.getInt("fecPt"))
+        val off = JSONObject(BspProtocol.welcome(1, "x", nonce16, video, null, BspNetParams(1200, 40, 0, false, 7071, true, fecSsrc = 77), 2000, proof32))
+            .getJSONObject("net")
+        assertFalse(off.getBoolean("nack"))
+        assertEquals(0, off.getInt("fecK"))
+        assertFalse("fecK = 0: sem fecSsrc", off.has("fecSsrc"))
+        assertFalse(off.has("fecPt"))
+        assertEquals(BspFec.PAYLOAD_TYPE, BspNetParams(1200, 40, 10, true, 7071, true).fecPt)
+    }
+
     @Test
     fun controlCharactersAndLengthInNamesAreSanitized() {
         val r = parse(helloJson(name = "A\\u0000B\\n" + "x".repeat(100))) as HelloParse.Ok

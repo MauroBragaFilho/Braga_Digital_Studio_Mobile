@@ -368,6 +368,47 @@ class BspCryptoTest {
     }
 
     @Test
+    fun aead_pausedSessionKeepsTheIndexAndNeverReusesANonce() {
+        // O seq é comum às sessões. A sessão B fica pausada enquanto o fluxo anda; ao voltar no seq 40000 da
+        // volta 1, ela tem de cifrar com o índice 105536, e não com o 40000 (volta 0), que já usou.
+        val paused = sealer()
+        val always = sealer()
+        val payload = ByteArray(24) { 7 }
+        fun both(seq: Int) {
+            val a = seal(always, rtp(seq, payload))
+            assertArrayEquals(a, seal(paused, rtp(seq, payload)))
+        }
+        both(0)
+        both(10_000)
+        both(20_000)
+        both(30_000)
+        val first = seal(paused, rtp(40_000, payload)) // índice 40000
+        seal(always, rtp(40_000, payload))
+        both(50_000)
+        both(60_000)
+        both(4_464) // índice 70000 (volta 1)
+        for (seq in intArrayOf(14_464, 24_464, 34_464)) { // pausada: o fluxo anda sem ela (até o índice 100000)
+            paused.skip(rtp(seq, payload), 12 + payload.size)
+            seal(always, rtp(seq, payload))
+        }
+        val resumed = seal(paused, rtp(40_000, payload)) // índice 105536
+        assertNotEquals("nonce repetido depois da pausa", first.toHex(), resumed.toHex())
+        assertArrayEquals(seal(always, rtp(40_000, payload)), resumed)
+    }
+
+    @Test
+    fun aead_skipBeforeTheFirstPacketDoesNotFixTheRollover() {
+        // sessão que entra pausada: o rollover 0 continua sendo o do primeiro pacote ENVIADO (5.3)
+        val s = sealer()
+        val payload = ByteArray(10) { 1 }
+        s.skip(rtp(60_000, payload), 22)
+        s.skip(rtp(65_000, payload), 22)
+        val sealed = seal(s, rtp(100, payload))
+        val out = ByteArray(100)
+        assertEquals(22, opener().open(sealed, sealed.size, out)) // o receptor começa no rollover 0
+    }
+
+    @Test
     fun aead_sameSeqInTwoRolloversUsesDifferentNonces() {
         // seq=5 na volta 0 e na volta 1 com o mesmo payload: textos cifrados diferentes
         val s = sealer()

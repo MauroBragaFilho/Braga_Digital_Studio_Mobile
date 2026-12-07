@@ -20,8 +20,8 @@ private const val TAG = "BspVideoEncoder"
  * nenhum sondador. Cada quadro codificado é copiado para um buffer reaproveitado e entregue a
  * [Listener] na própria thread do encoder.
  *
- * Ponto de extensão da Fase 2: mudar o bitrate em tempo real (`PARAMETER_KEY_VIDEO_BITRATE`) pelo
- * controlador adaptativo; hoje o bitrate é fixo.
+ * Fase 2: o bitrate muda em tempo real ([setBitrate], `PARAMETER_KEY_VIDEO_BITRATE`) pelo
+ * controlador adaptativo ([BspBitrateController]); o valor do [start] é o teto.
  */
 class BspVideoEncoder(private val listener: Listener) {
     interface Listener {
@@ -102,6 +102,21 @@ class BspVideoEncoder(private val listener: Listener) {
             c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
         } catch (e: Exception) {
             Log.w(TAG, "Pedido de IDR falhou: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Muda o bitrate do codificador em tempo real (seção 7). Seguro entre threads e com o codec já
+     * parado: sem codec não faz nada, e a corrida com o [stop] (codec liberado entre a leitura e a
+     * chamada) só gera um `IllegalStateException`, engolido aqui.
+     */
+    fun setBitrate(bitrateBps: Int) {
+        if (stopped) return
+        val c = codec ?: return
+        try {
+            c.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrateBps) })
+        } catch (e: Exception) {
+            Log.w(TAG, "Mudança de bitrate falhou: ${e.javaClass.simpleName}")
         }
     }
 

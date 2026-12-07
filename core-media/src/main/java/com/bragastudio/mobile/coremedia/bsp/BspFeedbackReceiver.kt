@@ -11,14 +11,15 @@ import java.net.InetSocketAddress
 private const val TAG = "BspFeedback"
 
 /**
- * Quem reage ao retorno do receptor. Fase 1: [onPli] pede IDR e [onReport] só alimenta as estatísticas.
- * [onNack] e [onSrEcho] são os PONTOS DE EXTENSÃO da Fase 2 (retransmissão, RTT fino): hoje não fazem nada.
+ * Quem reage ao retorno do receptor (chamado na thread `bsp-feedback`: não bloqueie). [onPli] pede IDR;
+ * [onReport] alimenta as estatísticas, o FEC sob demanda e o bitrate adaptativo; [onNack] pede a
+ * retransmissão (Fase 2, 0.2). [onSrEcho] segue como ponto de extensão (RTT fino): não faz nada.
  */
 interface BspFeedbackListener {
     fun onReport(from: InetAddress, report: BspFeedbackMessage.Report)
     fun onPli(from: InetAddress, pli: BspFeedbackMessage.Pli)
 
-    /** FASE 2 (NACK/retransmissão). Não implementado. */
+    /** NACK (retransmissão seletiva). Padrão: ignora. */
     fun onNack(from: InetAddress, nack: BspFeedbackMessage.Nack) {}
 
     /** FASE 2 (eco do SR). Não implementado. */

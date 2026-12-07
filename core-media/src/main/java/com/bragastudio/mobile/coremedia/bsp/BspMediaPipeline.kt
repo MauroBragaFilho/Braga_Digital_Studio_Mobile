@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.bragastudio.mobile.coremedia.domain.PcmMath
+import java.net.InetAddress
 import kotlin.random.Random
 
 private const val TAG = "BspPipeline"
@@ -17,6 +18,9 @@ private const val TAG = "BspPipeline"
  * Só empacota enquanto há destino ativo: sem receptor (ou com o Monitor fechado, quando nenhum
  * quadro chega) o encoder roda sem produzir trabalho de rede. Um receptor novo só recebe a partir de
  * um IDR (pedido na entrada).
+ *
+ * Fase 2 (0.2): NACK e FEC ficam no [BspSender] (thread de envio); aqui só chegam do retorno
+ * ([onNack], [onLossReport]) e o bitrate do controlador adaptativo vai ao encoder ([setVideoBitrate]).
  */
 class BspMediaPipeline(
     private val errorSink: (String) -> Unit,
@@ -41,6 +45,9 @@ class BspMediaPipeline(
     val videoSsrc: Int = Random.nextInt(1, Int.MAX_VALUE)
     val audioSsrc: Int = Random.nextInt(1, Int.MAX_VALUE)
 
+    /** SSRC do fluxo de FEC (0.2 item 2): aleatório por execução, comum às sessões, diferente dos de mídia. */
+    val fecSsrc: Int = generateSequence { Random.nextInt(1, Int.MAX_VALUE) }.first { it != videoSsrc && it != audioSsrc }
+
     private var frameIntervalNs = 33_333_333L
     private lateinit var videoQueue: PacedPacketQueue
     private lateinit var audioQueue: PacedPacketQueue
@@ -50,7 +57,8 @@ class BspMediaPipeline(
     @Volatile private var videoPacketizer: H264RtpPacketizer? = null
 
     @Volatile private var audioPacketizer: AacRtpPacketizer? = null
-    private var videoEncoder: BspVideoEncoder? = null
+
+    @Volatile private var videoEncoder: BspVideoEncoder? = null
     private var audioEncoder: BspAudioEncoder? = null
 
     @Volatile private var videoClock: RtpClock? = null
@@ -80,6 +88,11 @@ class BspMediaPipeline(
     val sendErrors: Long get() = sender?.sendErrors ?: 0L
     val droppedPackets: Long get() = if (running) videoQueue.droppedPackets + audioQueue.droppedPackets else 0L
     val hasActiveTargets: Boolean get() = sender?.hasTargets == true
+    val nacksReceived: Long get() = sender?.nacksReceived ?: 0L
+    val packetsRetransmitted: Long get() = sender?.packetsRetransmitted ?: 0L
+    val nacksCapped: Long get() = sender?.nacksCapped ?: 0L
+    val fecPacketsSent: Long get() = sender?.fecPacketsSent ?: 0L
+    val fecActiveSessions: Int get() = sender?.fecActiveSessions ?: 0
 
     /** Prepara tudo e devolve a Surface do encoder. Lança em falha; o chamador deve chamar [stop]. */
     @Synchronized
@@ -100,7 +113,16 @@ class BspMediaPipeline(
         pps = null
         videoPacketizer = H264RtpPacketizer(videoQueue, payloadType = 96, ssrc = videoSsrc)
         audioPacketizer = AacRtpPacketizer(audioQueue, payloadType = 97, ssrc = audioSsrc)
-        val s = BspSender(videoQueue, audioQueue, SLOT_SIZE, nanoClock)
+        val s = BspSender(
+            videoQueue,
+            audioQueue,
+            SLOT_SIZE,
+            nanoClock,
+            fecSsrc = fecSsrc,
+            fecGroupSize = BspFec.DEFAULT_K,
+            // teto de retransmissão barrando NACKs há mais de 500 ms: IDR pelo mesmo limite do PLI
+            keyframeRequester = { requestKeyframeLimited() },
+        )
         sender = s
         s.start()
         running = true
@@ -167,6 +189,21 @@ class BspMediaPipeline(
     /** Pedido externo de IDR (PLI do receptor, descarte de fila): no máximo 1 por 500 ms (6.4). */
     fun requestKeyframeLimited(nowMs: Long = wallClockMs()) {
         if (keyframeLimiter.tryAcquire(nowMs)) videoEncoder?.requestKeyframe()
+    }
+
+    /** NACK do retorno (thread de retorno): a thread de envio reenvia (0.2 item 4). */
+    fun onNack(from: InetAddress, nack: BspFeedbackMessage.Nack) {
+        sender?.onNack(from, nack.ssrc, nack.baseSeq, nack.bitmask)
+    }
+
+    /** Perda de vídeo de um REPORT (thread de retorno): liga/desliga o FEC da sessão (0.2 item 5). */
+    fun onLossReport(from: InetAddress, lossFracVideo: Int, nowMs: Long = wallClockMs()) {
+        sender?.onLossReport(from, lossFracVideo, nowMs)
+    }
+
+    /** Bitrate decidido pelo controlador adaptativo (seção 7); sem encoder, não faz nada. */
+    fun setVideoBitrate(bitrateBps: Int) {
+        videoEncoder?.setBitrate(bitrateBps)
     }
 
     /** Mapeamento NTP <-> RTP do instante [nowNs] (SR a cada 1 s). */

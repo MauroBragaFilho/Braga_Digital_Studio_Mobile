@@ -83,6 +83,10 @@ class BspSession internal constructor(
     val aead: Boolean,
     val videoSsrc: Int,
     val audioSsrc: Int?,
+    /** NACK negociado (WELCOME `net.nack`): a fonte guarda os datagramas para retransmitir (0.2 item 4). */
+    val nack: Boolean = false,
+    /** Tamanho de grupo do FEC negociado (WELCOME `net.fecK`); 0 = sem FEC (0.2 item 1). */
+    val fecK: Int = 0,
 ) {
     @Volatile var ready = false
         internal set
@@ -477,6 +481,10 @@ class BspControlServer(
         if (!wantAead && !provider.allowPlainMedia) return fail(BspError.FORMAT, "mídia sem criptografia não permitida")
         val sendAudio = params.audio != null && (hello.audioCodecs == null || "aac" in hello.audioCodecs)
 
+        // Fase 2 (0.2 item 1): NACK e FEC só se o receptor declarou e a fonte suporta
+        val nack = hello.nack && params.net.nack
+        val fecK = if (hello.fec && params.net.fecK > 0 && params.net.fecSsrc != 0) params.net.fecK else 0
+
         val nonceS = ByteArray(BspProtocol.NONCE_LEN).also { random.nextBytes(it) }
         val sessionId = 1 + random.nextInt(Int.MAX_VALUE - 1)
         val keys = if (wantAead) BspCrypto.deriveSessionKeys(kt, hello.nonceR, nonceS, sessionId) else null
@@ -494,6 +502,8 @@ class BspControlServer(
             aead = wantAead,
             videoSsrc = params.video.ssrc,
             audioSsrc = if (sendAudio) params.audio.ssrc else null,
+            nack = nack,
+            fecK = fecK,
         )
 
         // Admissão atômica: vaga, ou substituição da sessão antiga do mesmo cliente.
@@ -524,12 +534,12 @@ class BspControlServer(
             nonceS = nonceS,
             video = params.video,
             audio = if (sendAudio) params.audio else null,
-            net = BspNetParams(params.net.mtu, params.net.latencyMs, params.net.fecK, params.net.nack, params.net.feedbackPort, wantAead),
+            net = BspNetParams(params.net.mtu, params.net.latencyMs, fecK, nack, params.net.feedbackPort, wantAead, params.net.fecSsrc, params.net.fecPt),
             keyframeIntervalMs = params.keyframeIntervalMs,
             sourceProof = BspCrypto.welcomeProof(kt, hello.nonceR, nonceS),
         )
         sendRaw(out, authLock, welcome)
-        Log.i(TAG, "Sessão $sessionId autenticada (aead=$wantAead)")
+        Log.i(TAG, "Sessão $sessionId autenticada (aead=$wantAead, nack=$nack, fecK=$fecK)")
         return session
     }
 
