@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Vibration
@@ -151,6 +152,8 @@ internal fun HudInfoStrip(
     batteryPercentage: Int,
     isNdiEnabled: Boolean,
     onNdiToggle: () -> Unit,
+    isBspEnabled: Boolean,
+    onBspToggle: () -> Unit,
     currentLens: CameraInfoModel?,
     isTorchEnabled: Boolean,
     isStabilizationEnabled: Boolean,
@@ -206,11 +209,14 @@ internal fun HudInfoStrip(
                     modifier = Modifier.drawIconOutline().size(16.dp),
                 )
             }
-            if (isNdiEnabled) NdiChip(onNdiToggle)
+            if (isBspEnabled) OutputChip("BSP", onBspToggle)
+            if (isNdiEnabled) OutputChip("NDI", onNdiToggle)
             StorageAndBattery(storageFreeGB, videoSettings.bitrateMbps, batteryPercentage)
             OverflowMenuButton(
                 isNdiEnabled = isNdiEnabled,
                 onNdiToggle = onNdiToggle,
+                isBspEnabled = isBspEnabled,
+                onBspToggle = onBspToggle,
                 videoSettings = videoSettings,
                 currentLens = currentLens,
                 isRecording = isRecording,
@@ -282,21 +288,22 @@ private fun RecBlock(isRecording: Boolean, timeProvider: () -> Long, fps: Int) {
     }
 }
 
+/** Chip de uma saída de rede ligada (BSP, NDI): toque desliga. */
 @Composable
-private fun NdiChip(onToggle: () -> Unit) {
+private fun OutputChip(label: String, onToggle: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .hudClickable(onClick = onToggle, role = Role.Switch, onClickLabel = "Desligar NDI")
+            .hudClickable(onClick = onToggle, role = Role.Switch, onClickLabel = "Desligar $label")
             .semantics(mergeDescendants = true) {
-                contentDescription = "NDI"
+                contentDescription = label
                 stateDescription = HudStrings.STATE_ON
             },
     ) {
         Box(Modifier.size(7.dp).clip(CircleShape).background(HudTheme.ndiActiveColor))
-        Text("NDI", color = HudTheme.ndiActiveColor, fontWeight = FontWeight.Bold, fontSize = HudTheme.fontSizeMin)
+        Text(label, color = HudTheme.ndiActiveColor, fontWeight = FontWeight.Bold, fontSize = HudTheme.fontSizeMin)
     }
 }
 
@@ -445,6 +452,8 @@ internal fun PopoverReporter(key: String, open: Boolean, report: (String, Boolea
 private fun OverflowMenuButton(
     isNdiEnabled: Boolean,
     onNdiToggle: () -> Unit,
+    isBspEnabled: Boolean,
+    onBspToggle: () -> Unit,
     videoSettings: VideoSettings,
     currentLens: CameraInfoModel?,
     isRecording: Boolean,
@@ -548,6 +557,7 @@ private fun OverflowMenuButton(
                             enabled = hdrSupportedNow,
                             onClick = onToggleHdr,
                         )
+                        OverflowRow(Icons.Filled.Sensors, "BSP", if (isBspEnabled) "ON" else "OFF", active = isBspEnabled, onClick = onBspToggle)
                         OverflowRow(Icons.Filled.Videocam, "NDI", if (isNdiEnabled) "ON" else "OFF", active = isNdiEnabled, onClick = onNdiToggle)
                         OverflowRow(Icons.Filled.VisibilityOff, "Ocultar interface", null) {
                             open = false

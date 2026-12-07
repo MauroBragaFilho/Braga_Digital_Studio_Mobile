@@ -75,7 +75,7 @@ class NdiSetupViewModel @Inject constructor(
     private fun <T> Flow<T>.share(initial: T): StateFlow<T> = stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), initial)
 
     /** Nome padrão (o mesmo que o repositório grava quando o campo fica vazio). */
-    val defaultStreamName: String = com.bragastudio.mobile.core.domain.NdiNaming.fallbackName()
+    val defaultStreamName: String = com.bragastudio.mobile.core.domain.DeviceNaming.fallbackName()
 
     private val ndiSettings: StateFlow<NdiSettings> =
         settingsRepository.ndiSettings.share(NdiSettings())

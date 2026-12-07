@@ -9,6 +9,7 @@ import android.view.Surface
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.bragastudio.mobile.core.domain.BspSettings
 import com.bragastudio.mobile.core.domain.HardwareMonitorService
 import com.bragastudio.mobile.core.domain.NdiSettings
 import com.bragastudio.mobile.core.domain.SettingsRepository
@@ -147,6 +148,11 @@ class PreviewViewModel @Inject constructor(
 
     val ndiSettings: StateFlow<NdiSettings> = settingsRepository.ndiSettings.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), NdiSettings(),
+    )
+
+    /** BSP no HUD (chip e menu), no mesmo padrão do NDI e independente dele. */
+    val bspSettings: StateFlow<BspSettings> = settingsRepository.bspSettings.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), BspSettings(),
     )
 
     val videoScopes = mediaGraph.videoScopes
@@ -530,6 +536,13 @@ class PreviewViewModel @Inject constructor(
         viewModelScope.launch {
             val currentValue = ndiSettings.value.isEnabled
             settingsRepository.setNdiEnabled(!currentValue)
+        }
+    }
+
+    fun toggleBsp() {
+        viewModelScope.launch {
+            val currentValue = bspSettings.value.isEnabled
+            settingsRepository.setBspEnabled(!currentValue)
         }
     }
 

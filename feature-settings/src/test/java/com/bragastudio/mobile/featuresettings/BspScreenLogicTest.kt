@@ -1,6 +1,8 @@
 package com.bragastudio.mobile.featuresettings
 
+import com.bragastudio.mobile.coremedia.domain.BspStats
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,5 +55,38 @@ class BspScreenLogicTest {
         val long = BspScreenLogic.readableError("x".repeat(500))!!
         assertTrue(long.length <= 140)
         assertTrue(long.endsWith("…"))
+    }
+
+    // ---- Fase 3: métricas da Fase 2 e nome próprio da fonte ----
+
+    @Test
+    fun videoBitrateShowsKbpsBelowOneMbpsAndMbpsAbove() {
+        assertEquals("--", BspScreenLogic.formatKbps(0))
+        assertEquals("900 kbps", BspScreenLogic.formatKbps(900))
+        assertEquals("1.0 Mbps", BspScreenLogic.formatKbps(1000))
+        assertEquals("8.5 Mbps", BspScreenLogic.formatKbps(8500))
+    }
+
+    @Test
+    fun fecIsActiveWhenAnySessionHasIt() {
+        assertFalse(BspScreenLogic.fecActive(BspStats()))
+        assertTrue(BspScreenLogic.fecActive(BspStats(fecSessions = 1)))
+    }
+
+    @Test
+    fun liveMetricsOnlyWhileStreaming() {
+        BspScreenPhase.entries.forEach { phase ->
+            assertEquals(phase == BspScreenPhase.STREAMING, BspScreenLogic.showsLiveMetrics(phase))
+        }
+    }
+
+    @Test
+    fun renameIsANoOpWhenTheSanitizedNameIsTheSame() {
+        assertFalse(BspScreenLogic.nameChanged("Camera Palco", current = "Camera Palco", deviceName = "Galaxy A51"))
+        assertFalse(BspScreenLogic.nameChanged("  Camera Palco  ", current = "Camera Palco", deviceName = "Galaxy A51"))
+        // vazio volta ao nome do aparelho: só muda se o atual for outro
+        assertFalse(BspScreenLogic.nameChanged("", current = "Galaxy A51", deviceName = "Galaxy A51"))
+        assertTrue(BspScreenLogic.nameChanged("", current = "Camera Palco", deviceName = "Galaxy A51"))
+        assertTrue(BspScreenLogic.nameChanged("Camera 2", current = "Camera Palco", deviceName = "Galaxy A51"))
     }
 }

@@ -85,6 +85,7 @@ fun PreviewScreen(
     val panXState = viewModel.panX.collectAsStateWithLifecycle()
     val panYState = viewModel.panY.collectAsStateWithLifecycle()
     val ndiSettings by viewModel.ndiSettings.collectAsStateWithLifecycle()
+    val bspSettings by viewModel.bspSettings.collectAsStateWithLifecycle()
     // Controle manual real da câmera nativa (Camera2Device) — ISO, obturador,
     // WB e foco já existiam no ViewModel/CaptureDevice, só não estavam
     // conectados a nenhum controle visual para a fonte "Camera"/"USB".
@@ -334,6 +335,7 @@ fun PreviewScreen(
                     isHudVisible = isHudVisible,
                     isRecording = isRecording,
                     isNdiEnabled = ndiSettings.isEnabled,
+                    isBspEnabled = bspSettings.isEnabled,
                     fps = videoSettings.fps,
                     videoSettings = videoSettings,
                     recordingTimeProvider = { recordingTimeState.value },
@@ -379,6 +381,7 @@ fun PreviewScreen(
                     onToggleFocusPeaking = { viewModel.toggleFocusPeaking() },
                     onRecordClick = { viewModel.toggleRecording() },
                     onNdiToggle = { viewModel.toggleNdi() },
+                    onBspToggle = { viewModel.toggleBsp() },
                     onNavigateToSettings = onNavigateToSettings,
                     onNavigateToLuts = onNavigateToLuts,
                     onToggleScopes = { viewModel.toggleScopesVisibility() },

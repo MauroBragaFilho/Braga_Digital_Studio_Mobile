@@ -5,11 +5,11 @@ import android.media.AudioDeviceInfo
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.core.domain.HardwareMetrics
 import com.bragastudio.mobile.core.domain.HardwareMonitorService
 import com.bragastudio.mobile.core.domain.LandscapeNavSide
 import com.bragastudio.mobile.core.domain.MonitorSettings
-import com.bragastudio.mobile.core.domain.NdiNaming
 import com.bragastudio.mobile.core.domain.SettingsRepository
 import com.bragastudio.mobile.core.domain.ThemeMode
 import com.bragastudio.mobile.core.domain.VideoSettings
@@ -161,7 +161,7 @@ class SettingsViewModel @Inject constructor(
         .share(ConnectivityUiState())
 
     // Nome do aparelho (padrão da saudação da Home); lido uma vez, só local.
-    private val deviceName: String = NdiNaming.deviceName(appContext)
+    private val deviceName: String = DeviceNaming.deviceName(appContext)
 
     // ---- Aparência ----
     val appearance: StateFlow<AppearanceUiState> = combine(

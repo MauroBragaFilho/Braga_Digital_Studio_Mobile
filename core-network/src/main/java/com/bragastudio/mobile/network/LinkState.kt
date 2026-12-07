@@ -19,6 +19,12 @@ data class LinkState(
     val isRecording: Boolean = false,
     /** Nome do stream NDI; nulo = NDI desligado. */
     val ndiStreamName: String? = null,
+    /**
+     * Nome da fonte BSP (o `nome` de `BDSM (nome)` anunciado em `_bsp._tcp`); nulo = BSP desligado. Diz ao
+     * dock do OBS que o celular está disponível pelo BSP e alimenta o tally automático das fontes BSP,
+     * sem depender do NDI.
+     */
+    val bspStreamName: String? = null,
     /** "OFF", "PREVIEW" ou "PROGRAM" (nome de [TallyState]). */
     val tally: String = TallyState.OFF.name,
     /** Intensidade do sinal Wi-Fi em barras (0..4); nulo = fora do Wi-Fi ou indisponível. */

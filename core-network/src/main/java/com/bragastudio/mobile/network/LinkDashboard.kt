@@ -406,7 +406,7 @@ internal object LinkDashboard {
                     }
 
                     UI.lens.innerText = data.cameraLens || "Unknown";
-                    UI.source.innerText = (data.captureSource || "Unknown") + (data.ndiStreamName ? " | NDI: " + data.ndiStreamName : "");
+                    UI.source.innerText = (data.captureSource || "Unknown") + (data.ndiStreamName ? " | NDI: " + data.ndiStreamName : "") + (data.bspStreamName ? " | BSP: " + data.bspStreamName : "");
                     UI.mic.innerText = "Mic: " + (data.microphone || "Unknown");
                 }
 

@@ -4,8 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bragastudio.mobile.core.domain.BspSettings
-import com.bragastudio.mobile.core.domain.NdiNaming
-import com.bragastudio.mobile.core.domain.NdiSettings
+import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.core.domain.SettingsRepository
 import com.bragastudio.mobile.coremedia.bsp.BspTxt
 import com.bragastudio.mobile.coremedia.domain.BspManager
@@ -33,6 +32,8 @@ data class BspUiState(
     val phase: BspScreenPhase = BspScreenPhase.OFF,
     /** Nome com que a fonte aparece na rede (`BDSM (nome)`); só o nome, nunca o IP. */
     val announcedName: String = "",
+    /** Só o nome da fonte (a parte entre parênteses), para editar. */
+    val cameraName: String = "",
     val receivers: List<BspReceiver> = emptyList(),
     val stats: BspStats = BspStats(),
     val allowPlainMedia: Boolean = false,
@@ -55,11 +56,14 @@ class BspViewModel @Inject constructor(
     private val failed = MutableStateFlow(false)
     private val lastError = MutableStateFlow<String?>(null)
 
-    /** Nome da fonte igual ao do NDI (`BDSM (nome)`), mesmo com o BSP desligado. */
-    private val announcedName: StateFlow<String> = settingsRepository.ndiSettings
-        .map { ndi: NdiSettings -> BspTxt.instanceName(NdiNaming.MACHINE_NAME, NdiNaming.sourceName(ndi.cameraName, NdiNaming.deviceName(appContext))) }
+    /** Nome do aparelho: o que vale quando o campo de nome fica vazio (dica do campo). */
+    val deviceName: String = DeviceNaming.deviceName(appContext)
+
+    /** Nome da fonte BSP na rede (`BDSM (nome)`), mesmo com o BSP desligado. Independe do NDI. */
+    private val announcedName: StateFlow<String> = bspSettings
+        .map { BspTxt.instanceName(DeviceNaming.MACHINE_NAME, it.cameraName) }
         .distinctUntilChanged()
-        .share(BspTxt.instanceName(NdiNaming.MACHINE_NAME, NdiNaming.fallbackName()))
+        .share(BspTxt.instanceName(DeviceNaming.MACHINE_NAME, DeviceNaming.fallbackName()))
 
     val state: StateFlow<BspUiState> = combine(
         bspSettings,
@@ -73,6 +77,7 @@ class BspViewModel @Inject constructor(
         BspUiState(
             phase = phase,
             announcedName = meta.first,
+            cameraName = settings.cameraName,
             receivers = receivers,
             stats = stats,
             allowPlainMedia = settings.allowPlainMedia,
@@ -118,6 +123,18 @@ class BspViewModel @Inject constructor(
                 delay(RESTART_GAP_MS)
                 settingsRepository.setBspEnabled(true)
             }
+        }
+    }
+
+    /**
+     * Renomeia a fonte BSP (vazio = nome do aparelho). Com o BSP no ar, o MediaGraph reinicia a fonte com o
+     * nome novo; o OBS a reencontra pelo último IP conhecido.
+     */
+    fun setCameraName(typed: String) {
+        viewModelScope.launch {
+            if (!BspScreenLogic.nameChanged(typed, bspSettings.value.cameraName, deviceName)) return@launch
+            // NonCancellable: fechar o diálogo e sair da tela no meio não pode perder o nome.
+            withContext(NonCancellable) { settingsRepository.setBspCameraName(typed) }
         }
     }
 

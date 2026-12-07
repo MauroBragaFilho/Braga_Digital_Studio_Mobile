@@ -68,6 +68,9 @@ fun CameraHUDOverlay(
     fps: Int,
     videoSettings: VideoSettings,
     recordingTime: Long = 0L,
+    // BSP no HUD (chip e menu), no mesmo padrão do NDI.
+    isBspEnabled: Boolean = false,
+    onBspToggle: () -> Unit = {},
     metrics: HardwareMetrics,
     storageFreeGB: Float,
     batteryPercentage: Int,
@@ -239,6 +242,8 @@ fun CameraHUDOverlay(
                     batteryPercentage = batteryPercentage,
                     isNdiEnabled = isNdiEnabled,
                     onNdiToggle = onNdiToggle,
+                    isBspEnabled = isBspEnabled,
+                    onBspToggle = onBspToggle,
                     currentLens = currentLens,
                     isTorchEnabled = isTorchEnabled,
                     isStabilizationEnabled = isStabilizationEnabled,

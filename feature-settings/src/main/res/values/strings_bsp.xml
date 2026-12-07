@@ -36,4 +36,21 @@
     <string name="bsp_pairing_hint">Só computadores pareados pelo BDSM Link se conectam.</string>
     <string name="bsp_plain_title">Permitir sem criptografia</string>
     <string name="bsp_plain_sub">Somente para teste: aceita receptores que não usam criptografia. Deixe desligado.</string>
+    <!-- Fase 3: nome próprio da fonte BSP (independente do NDI) -->
+    <string name="bsp_name_title">Nome da fonte</string>
+    <string name="bsp_name_label">Nome no OBS</string>
+    <string name="bsp_name_help">Aparece no OBS como BDSM (nome). Vazio usa o nome do aparelho. Uma fonte já criada no OBS continua achando o celular pelo último IP.</string>
+    <string name="bsp_name_save">Salvar</string>
+    <!-- Fase 3: métricas da Fase 2 (bitrate adaptativo, NACK e FEC) -->
+    <string name="bsp_live_title">Transmissão agora</string>
+    <string name="bsp_line_video_bitrate">Bitrate do vídeo</string>
+    <string name="bsp_line_nacks">Pedidos de reenvio (NACK)</string>
+    <string name="bsp_line_retransmitted">Pacotes reenviados</string>
+    <string name="bsp_line_nacks_capped">Pedidos barrados pelo limite</string>
+    <string name="bsp_line_fec">Correção de perdas (FEC)</string>
+    <string name="bsp_fec_off">Desligada</string>
+    <plurals name="bsp_fec_on">
+        <item quantity="one">Ligada para %d receptor</item>
+        <item quantity="other">Ligada para %d receptores</item>
+    </plurals>
 </resources>

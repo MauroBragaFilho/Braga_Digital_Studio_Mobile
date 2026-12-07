@@ -34,7 +34,7 @@ import dagger.multibindings.IntoSet
 // Módulos desta feature. Cada um é contribuído ao registro com @IntoSet: nenhuma lista de telas,
 // abas, cartões ou itens de "Mais" é escrita à mão na Home, na navegação ou em Mais.
 //
-// Barra inferior (UX v3): Início | NDI | Mídia | Ajustes (o Monitor abre pelo cartão da Home).
+// Barra inferior (UX v3): Início | NDI | BSP | Mídia | Ajustes (o Monitor abre pelo cartão da Home).
 
 /** Rota do preview NDI de uma fonte (o nome NDI, nunca o IP, vai codificado na rota). */
 internal fun ndiPreviewRoute(sourceName: String): String = BdsmRoutes.NDI_PREVIEW.replace("{name}", android.net.Uri.encode(sourceName))
@@ -83,8 +83,8 @@ object NdiModule : BdsmModule {
 }
 
 /**
- * BSP (fonte v2): tela própria em Ajustes > Módulos (placement MORE). Fica fora da barra e do Início
- * enquanto o receptor do OBS não existe (Fase 1): quem procura o BSP o acha em Ajustes.
+ * BSP (fonte v2): aba da barra inferior e cartão da Home, no mesmo destaque do NDI (Fase 3: o receptor do
+ * OBS existe e o BSP não depende mais do NDI). A tela é aba: sem seta de voltar.
  */
 object BspModule : BdsmModule {
     override val id = "bsp"
@@ -93,7 +93,7 @@ object BspModule : BdsmModule {
     override val icon: ImageVector get() = Icons.Filled.Sensors
     override val category = ModuleCategory.NETWORK
     override val order = 25
-    override val placements = setOf(ModulePlacement.MORE)
+    override val placements = setOf(ModulePlacement.BOTTOM_BAR, ModulePlacement.HOME_CARD)
     override val route = BdsmRoutes.BSP
 
     override fun registerRoutes(builder: NavGraphBuilder, navController: NavController) {

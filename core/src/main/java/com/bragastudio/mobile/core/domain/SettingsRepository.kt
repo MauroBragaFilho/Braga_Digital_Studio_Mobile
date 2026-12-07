@@ -28,7 +28,7 @@ data class MonitorSettings(
 
 data class NdiSettings(
     val isEnabled: Boolean = false,
-    val cameraName: String = NdiNaming.fallbackName(),
+    val cameraName: String = DeviceNaming.fallbackName(),
     val isAudioEnabled: Boolean = true,
     // Resolução da transmissão NDI, totalmente separada de VideoSettings.resolution
     // (gravação). Antes o card de "Qualidade da Transmissão NDI" era decorativo —
@@ -38,7 +38,8 @@ data class NdiSettings(
 
 data class BspSettings(
     val isEnabled: Boolean = false,
-    val cameraName: String = "BDSM - " + android.os.Build.MODEL,
+    /** Nome da fonte BSP na rede (a parte entre parênteses de `BDSM (nome)`), já saneado: ver [DeviceNaming.bspSourceName]. */
+    val cameraName: String = DeviceNaming.fallbackName(),
     val resolution: String = "FHD",
     val fps: Int = 30,
     // Depuração: aceita receptores que pedem mídia SEM criptografia (aead=false). Padrão desligado:

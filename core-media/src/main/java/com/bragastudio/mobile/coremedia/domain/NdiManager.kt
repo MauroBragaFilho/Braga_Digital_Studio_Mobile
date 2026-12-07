@@ -170,9 +170,9 @@ class NdiManager @Inject constructor(
             Log.e("NdiManager", "Falha ao adquirir MulticastLock/WifiLock: ${t.message}")
         }
 
-        ndiName = com.bragastudio.mobile.core.domain.NdiNaming.sourceName(
+        ndiName = com.bragastudio.mobile.core.domain.DeviceNaming.sourceName(
             cameraName,
-            com.bragastudio.mobile.core.domain.NdiNaming.deviceName(context),
+            com.bragastudio.mobile.core.domain.DeviceNaming.deviceName(context),
         )
         applyMachineName()
         val success = initNDI(ndiName)

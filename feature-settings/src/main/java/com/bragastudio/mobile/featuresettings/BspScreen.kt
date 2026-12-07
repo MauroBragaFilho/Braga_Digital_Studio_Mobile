@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Lock
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -52,16 +54,18 @@ import com.bragastudio.mobile.common.components.BdsmScreen
 import com.bragastudio.mobile.common.components.BdsmTextButton
 import com.bragastudio.mobile.common.components.BigButtonTone
 import com.bragastudio.mobile.common.components.DetailLine
+import com.bragastudio.mobile.common.components.SettingsItem
 import com.bragastudio.mobile.common.components.SettingsSwitchItem
 import com.bragastudio.mobile.common.ui.theme.BdsmTheme
 import com.bragastudio.mobile.common.ui.theme.bdsmIsShortLandscape
 import com.bragastudio.mobile.coremedia.domain.BspReceiver
+import com.bragastudio.mobile.coremedia.domain.BspStats
 
 /**
  * BSP (Braga Stream Protocol) v2, fonte: o mesmo desenho simples da tela NDI. Um círculo de estado, o
- * nome anunciado na rede, os receptores conectados (SÓ nomes) e UM botão grande no fundo. Detalhes
- * (RTT, taxa, quadros, perda) ficam uma camada abaixo. O vídeo só sai com o Monitor aberto: a nota é
- * fixa na tela.
+ * nome da fonte (editável aqui, independente do NDI), os receptores conectados (SÓ nomes), as métricas
+ * ao vivo (bitrate, NACKs, FEC) e UM botão grande no fundo. Detalhes (RTT, taxa, quadros, perda) ficam
+ * uma camada abaixo. O vídeo só sai com o Monitor aberto: a nota é fixa na tela.
  */
 @Composable
 fun BspScreen(
@@ -70,14 +74,17 @@ fun BspScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var detailsOpen by rememberSaveable { mutableStateOf(false) }
+    var nameOpen by rememberSaveable { mutableStateOf(false) }
 
     BdsmScreen(
         title = stringResource(R.string.module_bsp),
         onNavigateUp = onNavigateUp,
+        // Aba da barra inferior (como o NDI): sem seta de voltar.
+        showBack = false,
         scrollable = false,
     ) {
         val stateBlock: @Composable () -> Unit = { BspStateIndicator(state) }
-        val bodyBlock: @Composable (Modifier) -> Unit = { modifier -> BspBody(state, modifier) }
+        val bodyBlock: @Composable (Modifier) -> Unit = { modifier -> BspBody(state, onEditName = { nameOpen = true }, modifier = modifier) }
         val actionsBlock: @Composable () -> Unit = {
             BdsmTextButton(
                 onClick = { detailsOpen = true },
@@ -115,6 +122,18 @@ fun BspScreen(
             bodyBlock(Modifier.weight(1f).fillMaxWidth())
             actionsBlock()
         }
+    }
+
+    if (nameOpen) {
+        BspNameDialog(
+            current = state.cameraName,
+            deviceName = viewModel.deviceName,
+            onConfirm = {
+                viewModel.setCameraName(it)
+                nameOpen = false
+            },
+            onDismiss = { nameOpen = false },
+        )
     }
 
     if (detailsOpen) {
@@ -191,19 +210,49 @@ private fun BspStateIndicator(state: BspUiState) {
     }
 }
 
-/** Centro da tela: a nota do Monitor (sempre visível) e a lista de receptores conectados. */
+/** Centro da tela: o nome da fonte, a nota do Monitor (sempre visível), as métricas ao vivo e os receptores. */
 @Composable
-private fun BspBody(state: BspUiState, modifier: Modifier = Modifier) {
+private fun BspBody(state: BspUiState, onEditName: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(BdsmTheme.spacing.lg),
     ) {
         Spacer(Modifier.size(BdsmTheme.spacing.xs))
+        BdsmGroupedList {
+            SettingsItem(
+                icon = Icons.Filled.Edit,
+                title = stringResource(R.string.bsp_name_title),
+                subtitle = state.announcedName,
+                onClick = onEditName,
+            )
+        }
         MonitorNote()
+        if (BspScreenLogic.showsLiveMetrics(state.phase)) {
+            LiveMetrics(state.stats)
+        }
         if (state.phase != BspScreenPhase.OFF && state.phase != BspScreenPhase.ERROR && state.phase != BspScreenPhase.STARTING) {
             ReceiversList(state.receivers)
         }
     }
+}
+
+/** Métricas da Fase 2 à vista: bitrate atual do codificador, NACKs e se o FEC está ligado. */
+@Composable
+private fun LiveMetrics(stats: BspStats) {
+    BdsmGroupedList(label = stringResource(R.string.bsp_live_title)) {
+        Column(modifier = Modifier.padding(horizontal = BdsmTheme.spacing.lg, vertical = BdsmTheme.spacing.xs)) {
+            DetailLine(label = stringResource(R.string.bsp_line_video_bitrate), value = BspScreenLogic.formatKbps(stats.videoBitrateKbps))
+            DetailLine(label = stringResource(R.string.bsp_line_nacks), value = stats.nacksReceived.toString())
+            DetailLine(label = stringResource(R.string.bsp_line_fec), value = fecText(stats))
+        }
+    }
+}
+
+@Composable
+private fun fecText(stats: BspStats): String = if (BspScreenLogic.fecActive(stats)) {
+    pluralStringResource(R.plurals.bsp_fec_on, stats.fecSessions, stats.fecSessions)
+} else {
+    stringResource(R.string.bsp_fec_off)
 }
 
 @Composable
@@ -326,6 +375,11 @@ private fun BspDetailsSheet(
         DetailLine(label = stringResource(R.string.bsp_line_bitrate), value = BspScreenLogic.formatBitrate(stats.bitrateMbps))
         DetailLine(label = stringResource(R.string.bsp_line_fps), value = BspScreenLogic.formatFps(stats.fps))
         DetailLine(label = stringResource(R.string.bsp_line_loss), value = BspScreenLogic.formatLoss(stats.lossPercent))
+        DetailLine(label = stringResource(R.string.bsp_line_video_bitrate), value = BspScreenLogic.formatKbps(stats.videoBitrateKbps))
+        DetailLine(label = stringResource(R.string.bsp_line_nacks), value = stats.nacksReceived.toString())
+        DetailLine(label = stringResource(R.string.bsp_line_retransmitted), value = stats.packetsRetransmitted.toString())
+        DetailLine(label = stringResource(R.string.bsp_line_nacks_capped), value = stats.nacksCapped.toString())
+        DetailLine(label = stringResource(R.string.bsp_line_fec), value = fecText(stats))
         DetailLine(
             label = stringResource(R.string.bsp_line_security),
             value = stringResource(if (state.allowPlainMedia) R.string.bsp_security_optional else R.string.bsp_security_aead),

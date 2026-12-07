@@ -27,6 +27,7 @@ class LinkTelemetry @Inject constructor() {
         val fps: Int = 0,
         val microphone: String = "--",
         val ndiStreamName: String? = null,
+        val bspStreamName: String? = null,
     )
 
     private val _snapshot = MutableStateFlow(Snapshot())
@@ -43,6 +44,9 @@ class LinkTelemetry @Inject constructor() {
 
     /** [name] nulo = NDI desligado. */
     fun setNdi(name: String?) = _snapshot.update { it.copy(ndiStreamName = name) }
+
+    /** Nome da fonte BSP no ar; [name] nulo = BSP desligado. Independe do NDI. */
+    fun setBsp(name: String?) = _snapshot.update { it.copy(bspStreamName = name) }
 
     fun setTally(state: TallyState) {
         _tally.value = state

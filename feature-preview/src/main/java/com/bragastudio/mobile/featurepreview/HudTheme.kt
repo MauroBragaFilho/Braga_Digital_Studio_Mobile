@@ -25,7 +25,7 @@ import com.bragastudio.mobile.common.components.rememberBdsmHaptics
 object HudTheme {
     val recordColor = Color.Red
     val recordActiveColor = Color(0xFFFF3D00)
-    val ndiActiveColor = Color(0xFF00C853)
+    val ndiActiveColor = Color(0xFF00C853) // verde "no ar" das saídas de rede (BSP e NDI)
     val ndiInactiveColor = Color.White.copy(alpha = 0.1f)
     val buttonActiveColor = Color(0xFF2979FF)
     val buttonInactiveColor = Color.White.copy(alpha = 0.1f)

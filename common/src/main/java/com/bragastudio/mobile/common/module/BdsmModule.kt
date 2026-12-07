@@ -21,7 +21,7 @@ enum class ModulePlacement {
     /** Cartão da grade 2x2 de módulos da Home (UX v3). */
     HOME_CARD,
 
-    /** Entrada na seção "Módulos" de Ajustes (módulos secundários e futuros, ex.: BSP). */
+    /** Entrada na seção "Módulos" de Ajustes (módulos secundários e futuros). */
     MORE,
 
     /** Conteúdo próprio dentro de Ajustes > Avançado (via [BdsmModule.SettingsContent]). */

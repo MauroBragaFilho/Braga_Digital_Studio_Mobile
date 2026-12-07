@@ -11,10 +11,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bragastudio.mobile.core.domain.BspSettings
+import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.core.domain.DisplayName
 import com.bragastudio.mobile.core.domain.LandscapeNavSide
 import com.bragastudio.mobile.core.domain.MonitorSettings
-import com.bragastudio.mobile.core.domain.NdiNaming
 import com.bragastudio.mobile.core.domain.NdiSettings
 import com.bragastudio.mobile.core.domain.SettingsRepository
 import com.bragastudio.mobile.core.domain.ThemeMode
@@ -108,7 +108,7 @@ class SettingsRepositoryImpl @Inject constructor(
     override val ndiSettings: Flow<NdiSettings> = prefsFlow.map { prefs ->
         NdiSettings(
             isEnabled = prefs[PreferencesKeys.NDI_ENABLED] ?: false,
-            cameraName = NdiNaming.sourceName(prefs[PreferencesKeys.NDI_NAME], NdiNaming.deviceName(context)),
+            cameraName = DeviceNaming.sourceName(prefs[PreferencesKeys.NDI_NAME], DeviceNaming.deviceName(context)),
             isAudioEnabled = prefs[PreferencesKeys.NDI_AUDIO_ENABLED] ?: true,
             resolution = prefs[PreferencesKeys.NDI_RESOLUTION] ?: "FHD",
         )
@@ -117,7 +117,8 @@ class SettingsRepositoryImpl @Inject constructor(
     override val bspSettings: Flow<BspSettings> = prefsFlow.map { prefs ->
         BspSettings(
             isEnabled = prefs[PreferencesKeys.BSP_ENABLED] ?: false,
-            cameraName = prefs[PreferencesKeys.BSP_NAME] ?: ("BDSM - " + android.os.Build.MODEL),
+            // Nome próprio do BSP; sem ele, o nome que o BSP já usava (o do NDI), para o OBS achar o celular.
+            cameraName = DeviceNaming.bspSourceName(prefs[PreferencesKeys.BSP_NAME], prefs[PreferencesKeys.NDI_NAME], DeviceNaming.deviceName(context)),
             resolution = prefs[PreferencesKeys.BSP_RESOLUTION] ?: "FHD",
             fps = prefs[PreferencesKeys.BSP_FPS] ?: 30,
             allowPlainMedia = prefs[PreferencesKeys.BSP_ALLOW_PLAIN] ?: false,
@@ -244,7 +245,13 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setNdiCameraName(name: String) {
         context.dataStore.edit {
-            it[PreferencesKeys.NDI_NAME] = NdiNaming.sourceName(name, NdiNaming.deviceName(context))
+            val deviceName = DeviceNaming.deviceName(context)
+            // Sem nome próprio, o BSP herda o nome do NDI (ver bspSettings). Renomear o NDI não pode
+            // renomear o BSP: fixa no BSP o nome que ele usa agora, antes de trocar o do NDI.
+            if (it[PreferencesKeys.BSP_NAME].isNullOrBlank()) {
+                it[PreferencesKeys.BSP_NAME] = DeviceNaming.bspSourceName(null, it[PreferencesKeys.NDI_NAME], deviceName)
+            }
+            it[PreferencesKeys.NDI_NAME] = DeviceNaming.sourceName(name, deviceName)
         }
     }
 
@@ -261,9 +268,8 @@ class SettingsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun setBspCameraName(name: String) {
-        context.dataStore.edit {
-            it[PreferencesKeys.BSP_NAME] = if (name.isBlank()) ("BDSM - " + android.os.Build.MODEL) else name
-        }
+        // Vazio volta ao nome do aparelho (gravado, para não voltar a herdar o nome do NDI).
+        context.dataStore.edit { it[PreferencesKeys.BSP_NAME] = DeviceNaming.sourceName(name, DeviceNaming.deviceName(context)) }
     }
 
     override suspend fun setBspAllowPlainMedia(allow: Boolean) {

@@ -9,7 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.edit
-import com.bragastudio.mobile.core.domain.NdiNaming
+import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.coremedia.bsp.AacConfig
 import com.bragastudio.mobile.coremedia.bsp.BspAdvert
 import com.bragastudio.mobile.coremedia.bsp.BspAudioParams
@@ -37,6 +37,7 @@ import com.bragastudio.mobile.coremedia.bsp.BspTxt
 import com.bragastudio.mobile.coremedia.bsp.BspVideoParams
 import com.bragastudio.mobile.coremedia.bsp.H264RtpPacketizer
 import com.bragastudio.mobile.network.LinkServer
+import com.bragastudio.mobile.network.LinkTelemetry
 import com.bragastudio.mobile.network.auth.LinkAuthManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.net.InetAddress
@@ -100,6 +101,8 @@ data class BspStats(
 class BspManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val linkAuth: LinkAuthManager,
+    /** Publica no LinkState o nome da fonte BSP no ar (dock e tally do OBS sem depender do NDI). */
+    private val linkTelemetry: LinkTelemetry,
 ) : StreamOutput {
     companion object {
         private const val TAG = "BspManager"
@@ -170,7 +173,7 @@ class BspManager @Inject constructor(
 
     @Volatile private var sourceName = ""
 
-    /** Nome da fonte com que o BSP está ativo (vazio parado); mudou o nome do aparelho/NDI: o MediaGraph reinicia. */
+    /** Nome da fonte com que o BSP está ativo (vazio parado); mudou o nome da fonte BSP: o MediaGraph reinicia. */
     val activeSourceName: String get() = if (_isBspActive.value) sourceName else ""
     private var frameWidth = 0
     private var frameHeight = 0
@@ -365,7 +368,7 @@ class BspManager @Inject constructor(
     /**
      * Sobe a fonte BSP: encoders e caminho de mídia, servidor de controle, retorno UDP e anúncio mDNS.
      * Devolve a Surface do encoder para o MediaGraph passar ao renderer, ou null em falha (já reportada,
-     * recursos liberados). [sourceName] é o nome da fonte (o mesmo do NDI, sem o prefixo "BDSM").
+     * recursos liberados). [sourceName] é o nome da fonte (`BspSettings.cameraName`, sem o prefixo "BDSM").
      */
     fun start(sourceName: String, width: Int, height: Int, fps: Int): Surface? {
         if (_isBspActive.value) {
@@ -400,10 +403,11 @@ class BspManager @Inject constructor(
             val port = srv.start()
             server = srv
 
-            _announcedName.value = BspTxt.instanceName(NdiNaming.MACHINE_NAME, sourceName)
+            _announcedName.value = BspTxt.instanceName(DeviceNaming.MACHINE_NAME, sourceName)
             advertise(live = false)
             startJobs(srv)
             _isBspActive.value = true
+            linkTelemetry.setBsp(sourceName)
             Log.i(TAG, "BSP iniciado: ${width}x$height@$fps, $bitrateKbps kbps, controle na porta $port")
             surface
         } catch (e: Exception) {
@@ -578,5 +582,6 @@ class BspManager @Inject constructor(
         _receivers.value = emptyList()
         _stats.value = BspStats()
         _announcedName.value = ""
+        linkTelemetry.setBsp(null)
     }
 }

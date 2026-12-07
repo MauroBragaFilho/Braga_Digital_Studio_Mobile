@@ -4,8 +4,8 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bragastudio.mobile.core.database.RecordingStatus
+import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.core.domain.DisplayName
-import com.bragastudio.mobile.core.domain.NdiNaming
 import com.bragastudio.mobile.core.domain.SettingsRepository
 import com.bragastudio.mobile.core.repository.RecordingRepository
 import com.bragastudio.mobile.corecapture.domain.CaptureState
@@ -34,7 +34,7 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     // Nome do aparelho lido uma vez (só local; nunca sai do aparelho).
-    private val deviceName: String = NdiNaming.deviceName(context)
+    private val deviceName: String = DeviceNaming.deviceName(context)
 
     // Nome da saudação: o escolhido em Ajustes; vazio = nome do aparelho; genérico demais = sem nome.
     private val greetingName: Flow<String?> = settingsRepository.displayName

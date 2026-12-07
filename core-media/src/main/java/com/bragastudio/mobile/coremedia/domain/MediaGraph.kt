@@ -1282,15 +1282,11 @@ class MediaGraph @Inject constructor(
             }
         }
 
-        // ✅ Coleta BSP Settings (modo servidor descobrível, v2): ligar anuncia `_bsp._tcp` e abre o controle;
-        // o nome anunciado acompanha o do NDI (mudou com o BSP ligado: reinicia a fonte).
-        collectGuarded(
-            "bspSettings",
-            combine(
-                settingsRepository.bspSettings,
-                settingsRepository.ndiSettings.map { normalizedNdiName(it.cameraName) }.distinctUntilChanged(),
-            ) { bsp, name -> bsp to name }.distinctUntilChanged(),
-        ) { (settings, name) ->
+        // ✅ Coleta BSP Settings (modo servidor descobrível, v2): ligar anuncia `_bsp._tcp` e abre o controle.
+        // O nome anunciado é o da fonte BSP (BspSettings.cameraName, independente do NDI); mudou com o BSP
+        // ligado: reinicia a fonte.
+        collectGuarded("bspSettings", settingsRepository.bspSettings) { settings ->
+            val name = settings.cameraName
             bspManager.allowPlainMedia = settings.allowPlainMedia
             val isBspActive = bspManager.isBspActive.value
             when {
@@ -1324,9 +1320,9 @@ class MediaGraph @Inject constructor(
         0
     }
 
-    private fun normalizedNdiName(raw: String): String = com.bragastudio.mobile.core.domain.NdiNaming.sourceName(
+    private fun normalizedNdiName(raw: String): String = com.bragastudio.mobile.core.domain.DeviceNaming.sourceName(
         raw,
-        com.bragastudio.mobile.core.domain.NdiNaming.deviceName(context),
+        com.bragastudio.mobile.core.domain.DeviceNaming.deviceName(context),
     )
 
     init {

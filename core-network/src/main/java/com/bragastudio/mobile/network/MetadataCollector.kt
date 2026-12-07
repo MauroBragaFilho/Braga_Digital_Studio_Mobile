@@ -73,6 +73,7 @@ class MetadataCollector @Inject constructor(
                             microphone = snap.microphone,
                             isRecording = snap.isRecording,
                             ndiStreamName = snap.ndiStreamName,
+                            bspStreamName = snap.bspStreamName,
                             tally = tally.name,
                             wifiLevel = wifi.level,
                             wifiRssiDbm = wifi.rssiDbm,
