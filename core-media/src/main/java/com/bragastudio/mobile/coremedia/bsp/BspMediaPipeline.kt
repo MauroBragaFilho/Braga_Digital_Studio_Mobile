@@ -54,7 +54,7 @@ class BspMediaPipeline(
 
     @Volatile private var sender: BspSender? = null
 
-    @Volatile private var videoPacketizer: H264RtpPacketizer? = null
+    @Volatile private var videoPacketizer: BspVideoPacketizer? = null
 
     @Volatile private var audioPacketizer: AacRtpPacketizer? = null
 
@@ -66,6 +66,10 @@ class BspMediaPipeline(
     @Volatile private var audioClock: RtpClock? = null
     private var ptsDomain: PtsDomain? = null
     private var audioSmoother = AudioTimestampSmoother()
+
+    /** VPS do HEVC (null no H.264 ou até o encoder entregar). */
+    @Volatile var vps: ByteArray? = null
+        private set
 
     @Volatile var sps: ByteArray? = null
         private set
@@ -83,6 +87,13 @@ class BspMediaPipeline(
     @Volatile var running = false
         private set
 
+    /** Codec em uso (pode ser H.264 mesmo com HEVC pedido: fallback do [start]). */
+    @Volatile var videoCodec: BspVideoCodec = BspVideoCodec.H264
+        private set
+
+    /** Perfil configurado no encoder (tela e log). */
+    val videoProfile: String get() = videoEncoder?.profileLabel.orEmpty()
+
     val framesEncoded: Long get() = videoEncoder?.framesEncoded ?: 0L
     val bytesSent: Long get() = sender?.bytesSent ?: 0L
     val sendErrors: Long get() = sender?.sendErrors ?: 0L
@@ -94,9 +105,12 @@ class BspMediaPipeline(
     val fecPacketsSent: Long get() = sender?.fecPacketsSent ?: 0L
     val fecActiveSessions: Int get() = sender?.fecActiveSessions ?: 0
 
-    /** Prepara tudo e devolve a Surface do encoder. Lança em falha; o chamador deve chamar [stop]. */
+    /**
+     * Prepara tudo e devolve a Surface do encoder. Com [codec] HEVC, se o encoder HEVC falhar, cai para
+     * H.264 (ver [videoCodec]). Lança em falha; o chamador deve chamar [stop].
+     */
     @Synchronized
-    fun start(width: Int, height: Int, fps: Int, bitrateBps: Int): Surface {
+    fun start(codec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int): Surface {
         check(!running) { "pipeline BSP já iniciado" }
         frameIntervalNs = 1_000_000_000L / fps.coerceIn(1, 120)
         videoQueue = PacedPacketQueue(VIDEO_SLOTS, SLOT_SIZE, maxLagNs = frameIntervalNs * 2)
@@ -109,9 +123,9 @@ class BspMediaPipeline(
         lastAudioEndUs = 0L
         lastFrameNs = 0L
         awaitingKeyFrame = true
+        vps = null
         sps = null
         pps = null
-        videoPacketizer = H264RtpPacketizer(videoQueue, payloadType = 96, ssrc = videoSsrc)
         audioPacketizer = AacRtpPacketizer(audioQueue, payloadType = 97, ssrc = audioSsrc)
         val s = BspSender(
             videoQueue,
@@ -127,9 +141,7 @@ class BspMediaPipeline(
         s.start()
         running = true
         try {
-            val encoder = BspVideoEncoder(this)
-            videoEncoder = encoder
-            val surface = encoder.start(width, height, fps, bitrateBps, KEYFRAME_INTERVAL_SEC)
+            val surface = startVideoEncoder(codec, width, height, fps, bitrateBps)
             try {
                 val audio = BspAudioEncoder(this)
                 audioEncoder = audio
@@ -145,6 +157,30 @@ class BspMediaPipeline(
             stop()
             throw e
         }
+    }
+
+    /** Inicia o encoder de [codec]; HEVC que falhe cai para H.264. O empacotador acompanha o codec. */
+    private fun startVideoEncoder(codec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int): Surface {
+        val order = if (codec == BspVideoCodec.HEVC) listOf(BspVideoCodec.HEVC, BspVideoCodec.H264) else listOf(BspVideoCodec.H264)
+        var lastError: Exception? = null
+        for (c in order) {
+            videoCodec = c
+            videoPacketizer = when (c) {
+                BspVideoCodec.H264 -> H264RtpPacketizer(videoQueue, payloadType = 96, ssrc = videoSsrc)
+                BspVideoCodec.HEVC -> HevcRtpPacketizer(videoQueue, payloadType = 96, ssrc = videoSsrc)
+            }
+            val encoder = BspVideoEncoder(this)
+            videoEncoder = encoder
+            try {
+                return encoder.start(c, width, height, fps, bitrateBps, KEYFRAME_INTERVAL_SEC)
+            } catch (e: Exception) {
+                Log.w(TAG, "Encoder ${c.wire} falhou (${e.javaClass.simpleName}: ${e.message})" + if (c != order.last()) "; caindo para H.264" else "")
+                encoder.stop()
+                videoEncoder = null
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("sem encoder de vídeo")
     }
 
     /** True se o áudio AAC está disponível (vai no WELCOME). */
@@ -219,10 +255,11 @@ class BspMediaPipeline(
 
     // ---- Vídeo (thread do encoder) -----------------------------------------------------
 
-    override fun onCodecConfig(sps: ByteArray?, pps: ByteArray?) {
-        if (sps != null) this.sps = sps
-        if (pps != null) this.pps = pps
-        videoPacketizer?.setParameterSets(this.sps, this.pps)
+    override fun onCodecConfig(params: BspParameterSets) {
+        params.vps?.let { vps = it }
+        params.sps?.let { sps = it }
+        params.pps?.let { pps = it }
+        videoPacketizer?.setParameterSets(BspParameterSets(vps, sps, pps))
     }
 
     override fun onFrame(data: ByteArray, length: Int, presentationTimeUs: Long, keyFrame: Boolean) {

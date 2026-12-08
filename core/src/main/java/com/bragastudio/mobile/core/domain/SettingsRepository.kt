@@ -41,11 +41,24 @@ data class BspSettings(
     /** Nome da fonte BSP na rede (a parte entre parênteses de `BDSM (nome)`), já saneado: ver [DeviceNaming.bspSourceName]. */
     val cameraName: String = DeviceNaming.fallbackName(),
     val resolution: String = "FHD",
-    val fps: Int = 30,
+    // Sem fps próprio: o BSP usa o fps em que a câmera captura (24/30/60).
     // Depuração: aceita receptores que pedem mídia SEM criptografia (aead=false). Padrão desligado:
     // com AEAD ligado a mídia só é legível por quem tem o token do pareamento.
     val allowPlainMedia: Boolean = false,
+    /** Bitrate máximo do vídeo em Mbps; [BSP_BITRATE_AUTO] = automático (pela resolução e pelo fps). */
+    val maxBitrateMbps: Int = BSP_BITRATE_AUTO,
+    /** Codec preferido: [BSP_CODEC_HEVC] (padrão; vale quando o aparelho tem HEVC por hardware) ou [BSP_CODEC_H264]. */
+    val videoCodec: String = BSP_CODEC_HEVC,
 )
+
+/** Bitrate máximo automático do BSP. */
+const val BSP_BITRATE_AUTO = 0
+
+/** Opções de bitrate máximo da tela do BSP, em Mbps (fora o automático). */
+val BSP_BITRATE_OPTIONS_MBPS = listOf(10, 15, 20, 25)
+
+const val BSP_CODEC_HEVC = "hevc"
+const val BSP_CODEC_H264 = "h264"
 
 interface SettingsRepository {
     val videoSettings: Flow<VideoSettings>
@@ -80,7 +93,12 @@ interface SettingsRepository {
     suspend fun setBspCameraName(name: String)
     suspend fun setBspAllowPlainMedia(allow: Boolean)
     suspend fun setBspResolution(resolution: String)
-    suspend fun setBspFps(fps: Int)
+
+    /** Bitrate máximo do vídeo BSP em Mbps ([BSP_BITRATE_AUTO] = automático). */
+    suspend fun setBspMaxBitrate(mbps: Int)
+
+    /** Codec preferido do BSP ([BSP_CODEC_HEVC] ou [BSP_CODEC_H264]). */
+    suspend fun setBspVideoCodec(codec: String)
 
     suspend fun setSelectedLut(lutName: String)
 

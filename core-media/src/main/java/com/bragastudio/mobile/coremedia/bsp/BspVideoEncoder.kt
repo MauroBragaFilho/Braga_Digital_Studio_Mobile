@@ -14,8 +14,9 @@ import java.util.concurrent.atomic.AtomicLong
 private const val TAG = "BspVideoEncoder"
 
 /**
- * Codificador H.264 do BSP: `MediaCodec` com entrada por `Surface` (câmera -> GL -> Surface, sem
- * cópia pela CPU), CBR, sem B-frames, `KEY_LATENCY=0`, prioridade de tempo real. Modo assíncrono
+ * Codificador de vídeo do BSP (H.264 ou HEVC): `MediaCodec` de HARDWARE com entrada por `Surface`
+ * (câmera -> GL -> Surface, sem cópia pela CPU), CBR, sem B-frames, `KEY_LATENCY=0`, prioridade de
+ * tempo real, perfil e nível de [BspEncoderPlanner] (H.264 High > Main; HEVC Main). Modo assíncrono
  * (callbacks numa `HandlerThread`): quando nenhum quadro chega (Monitor fechado) a thread dorme, sem
  * nenhum sondador. Cada quadro codificado é copiado para um buffer reaproveitado e entregue a
  * [Listener] na própria thread do encoder.
@@ -25,8 +26,8 @@ private const val TAG = "BspVideoEncoder"
  */
 class BspVideoEncoder(private val listener: Listener) {
     interface Listener {
-        /** SPS/PPS crus (sem start code) vindos do CODEC_CONFIG do encoder. */
-        fun onCodecConfig(sps: ByteArray?, pps: ByteArray?)
+        /** VPS (só HEVC), SPS e PPS crus (sem start code) vindos do CODEC_CONFIG do encoder. */
+        fun onCodecConfig(params: BspParameterSets)
 
         /** Um access unit Annex-B em `data[0 until length]` (buffer reaproveitado: copie se precisar guardar). */
         fun onFrame(data: ByteArray, length: Int, presentationTimeUs: Long, keyFrame: Boolean)
@@ -46,33 +47,55 @@ class BspVideoEncoder(private val listener: Listener) {
     /** Quadros codificados desde o início (o gerente deriva o fps real). */
     val framesEncoded: Long get() = frames.get()
 
-    /** Cria e inicia o encoder; devolve a Surface de entrada. Lança em falha (o chamador libera com [stop]). */
+    /** Codec do encoder em uso (vale depois do [start]). */
+    @Volatile var activeCodec: BspVideoCodec = BspVideoCodec.H264
+        private set
+
+    /** Descrição do perfil configurado (log e tela), ex.: "High 4.2 CBR". */
+    @Volatile var profileLabel: String = ""
+        private set
+
+    /**
+     * Cria e inicia o encoder de [videoCodec]; devolve a Surface de entrada. Percorre as tentativas de
+     * [BspEncoderPlanner] (perfil, nível, CBR/VBR), recriando o codec a cada recusa do `configure`.
+     * Lança se nenhuma servir (o chamador libera com [stop] e pode tentar outro codec).
+     */
     @Synchronized
-    fun start(width: Int, height: Int, fps: Int, bitrateBps: Int, keyframeIntervalSec: Int): Surface {
+    fun start(videoCodec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int, keyframeIntervalSec: Int): Surface {
         check(stopped) { "encoder BSP já iniciado" }
+        activeCodec = videoCodec
         val t = HandlerThread("bsp-venc").also { it.start() }
         thread = t
         try {
-            val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            codec = c
-            c.setCallback(callback, Handler(t.looper))
-            try {
-                c.configure(buildFormat(width, height, fps, bitrateBps, keyframeIntervalSec, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            } catch (e: Exception) {
-                // alguns encoders recusam CBR no configure: recria o codec e tenta VBR (o bitrate médio segue valendo)
-                Log.w(TAG, "CBR recusado (${e.javaClass.simpleName}); tentando VBR")
-                c.release()
-                val retry = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                codec = retry
-                retry.setCallback(callback, Handler(t.looper))
-                retry.configure(buildFormat(width, height, fps, bitrateBps, keyframeIntervalSec, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val info = BspCodecSupport.hardwareEncoder(videoCodec, width, height, fps)
+            val attempts = BspEncoderPlanner.attempts(videoCodec, info?.let { BspCodecSupport.profileLevels(it, videoCodec) }, width, height, fps, bitrateBps)
+            var configured: MediaCodec? = null
+            var lastError: Exception? = null
+            for (attempt in attempts) {
+                val c = if (info != null) MediaCodec.createByCodecName(info.name) else MediaCodec.createEncoderByType(videoCodec.mime)
+                try {
+                    c.setCallback(callback, Handler(t.looper))
+                    c.configure(buildFormat(attempt, width, height, fps, bitrateBps, keyframeIntervalSec), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    configured = c
+                    profileLabel = BspEncoderPlanner.describe(attempt)
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "${videoCodec.wire} ${BspEncoderPlanner.describe(attempt)} recusado (${e.javaClass.simpleName})")
+                    lastError = e
+                    try {
+                        c.release()
+                    } catch (_: Exception) {
+                        // já liberado
+                    }
+                }
             }
-            val c2 = codec ?: error("encoder indisponível")
+            val c2 = configured ?: throw (lastError ?: IllegalStateException("encoder ${videoCodec.wire} indisponível"))
+            codec = c2
             val s = c2.createInputSurface()
             surface = s
             stopped = false
             c2.start()
-            Log.i(TAG, "Encoder H.264 iniciado: ${width}x$height@$fps, ${bitrateBps / 1000} kbps")
+            Log.i(TAG, "Encoder ${videoCodec.wire} (${c2.name}, $profileLabel) iniciado: ${width}x$height@$fps, ${bitrateBps / 1000} kbps")
             return s
         } catch (e: Exception) {
             stop()
@@ -80,17 +103,22 @@ class BspVideoEncoder(private val listener: Listener) {
         }
     }
 
-    private fun buildFormat(width: Int, height: Int, fps: Int, bitrateBps: Int, keyframeIntervalSec: Int, bitrateMode: Int): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+    private fun buildFormat(attempt: BspEncoderAttempt, width: Int, height: Int, fps: Int, bitrateBps: Int, keyframeIntervalSec: Int): MediaFormat = MediaFormat.createVideoFormat(attempt.codec.mime, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
         setInteger(MediaFormat.KEY_FRAME_RATE, fps)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, keyframeIntervalSec)
+        attempt.profile?.let { setInteger(MediaFormat.KEY_PROFILE, it) }
+        attempt.level?.let { setInteger(MediaFormat.KEY_LEVEL, it) }
         setInteger(MediaFormat.KEY_PRIORITY, 0) // tempo real
         setInteger(MediaFormat.KEY_LATENCY, 0) // sem bufferização interna
-        setInteger(MediaFormat.KEY_BITRATE_MODE, bitrateMode)
+        setInteger(
+            MediaFormat.KEY_BITRATE_MODE,
+            if (attempt.cbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+        )
         setInteger("max-bframes", 0) // sem B-frames: nada de reordenar no receptor
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // SPS/PPS na frente de cada IDR; abaixo disso o empacotador os repete via STAP-A (5.2)
+            // (VPS/)SPS/PPS na frente de cada quadro-chave; abaixo disso o empacotador os repete (STAP-A/AP, 5.2)
             setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
         }
     }
@@ -160,8 +188,7 @@ class BspVideoEncoder(private val listener: Listener) {
                     out.limit(info.offset + info.size)
                     out.get(frameBuffer, 0, info.size)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                        val (sps, pps) = AnnexB.parameterSets(frameBuffer, 0, info.size)
-                        listener.onCodecConfig(sps, pps)
+                        listener.onCodecConfig(AnnexB.parameterSets(activeCodec, frameBuffer, 0, info.size))
                     } else {
                         frames.incrementAndGet()
                         listener.onFrame(frameBuffer, info.size, info.presentationTimeUs, (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0)
@@ -179,12 +206,12 @@ class BspVideoEncoder(private val listener: Listener) {
         }
 
         override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-            // csd-0 (SPS) e csd-1 (PPS) em Annex-B: o jeito mais cedo de conhecê-los (antes do 1º quadro).
-            val sps = format.getByteBuffer("csd-0")?.let { bufferBytes(it) }
-            val pps = format.getByteBuffer("csd-1")?.let { bufferBytes(it) }
-            if (sps != null || pps != null) {
-                val parsed = AnnexB.parameterSets((sps ?: ByteArray(0)) + (pps ?: ByteArray(0)))
-                listener.onCodecConfig(parsed.first, parsed.second)
+            // Annex-B: no H.264, csd-0 = SPS e csd-1 = PPS; no HEVC, csd-0 traz VPS+SPS+PPS. É o jeito
+            // mais cedo de conhecê-los (antes do 1º quadro).
+            val csd0 = format.getByteBuffer("csd-0")?.let { bufferBytes(it) }
+            val csd1 = format.getByteBuffer("csd-1")?.let { bufferBytes(it) }
+            if (csd0 != null || csd1 != null) {
+                listener.onCodecConfig(AnnexB.parameterSets(activeCodec, (csd0 ?: ByteArray(0)) + (csd1 ?: ByteArray(0))))
             }
         }
 

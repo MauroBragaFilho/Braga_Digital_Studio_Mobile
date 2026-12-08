@@ -39,6 +39,12 @@ data class BspUiState(
     val allowPlainMedia: Boolean = false,
     /** Mensagem de erro legível (só em [BspScreenPhase.ERROR]). */
     val error: String? = null,
+    /** Bitrate máximo escolhido (Mbps; 0 = automático). */
+    val maxBitrateMbps: Int = 0,
+    /** Codec preferido ("hevc" ou "h264"). */
+    val videoCodec: String = "hevc",
+    /** O aparelho tem HEVC por hardware. */
+    val hevcSupported: Boolean = false,
 )
 
 /** ViewModel da tela BSP: liga/desliga a transmissão (persistido, como o NDI) e expõe estado e estatísticas. */
@@ -58,6 +64,9 @@ class BspViewModel @Inject constructor(
 
     /** Nome do aparelho: o que vale quando o campo de nome fica vazio (dica do campo). */
     val deviceName: String = DeviceNaming.deviceName(appContext)
+
+    /** HEVC por hardware no aparelho (consulta única ao MediaCodecList, feita pelo BspManager). */
+    private val hevcSupported: Boolean = bspManager.hevcSupported
 
     /** Nome da fonte BSP na rede (`BDSM (nome)`), mesmo com o BSP desligado. Independe do NDI. */
     private val announcedName: StateFlow<String> = bspSettings
@@ -82,6 +91,9 @@ class BspViewModel @Inject constructor(
             stats = stats,
             allowPlainMedia = settings.allowPlainMedia,
             error = if (phase == BspScreenPhase.ERROR) BspScreenLogic.readableError(meta.second) else null,
+            maxBitrateMbps = settings.maxBitrateMbps,
+            videoCodec = settings.videoCodec,
+            hevcSupported = hevcSupported,
         )
     }.distinctUntilChanged().share(BspUiState(announcedName = announcedName.value))
 
@@ -140,6 +152,17 @@ class BspViewModel @Inject constructor(
 
     fun setAllowPlainMedia(allow: Boolean) {
         viewModelScope.launch { settingsRepository.setBspAllowPlainMedia(allow) }
+    }
+
+    /** Bitrate máximo (Mbps; 0 = automático). Com o BSP no ar vale na hora, sem reconectar. */
+    fun setMaxBitrate(mbps: Int) {
+        viewModelScope.launch { withContext(NonCancellable) { settingsRepository.setBspMaxBitrate(mbps) } }
+    }
+
+    /** Codec preferido. Com o BSP no ar, a fonte reinicia com o codec novo e o OBS reconecta sozinho. */
+    fun setVideoCodec(codec: String) {
+        if (codec == bspSettings.value.videoCodec) return
+        viewModelScope.launch { withContext(NonCancellable) { settingsRepository.setBspVideoCodec(codec) } }
     }
 
     private companion object {

@@ -24,8 +24,8 @@ object BspTxt {
 
     /**
      * TXT da spec: `v=2`, `id`, `name`, `vc`, `ac`, `res`, `auth=link`, `link` (porta do BDSM Link) e
-     * `st=idle|live`. Anuncia só o que a fonte implementa HOJE: `vc=h264` e `ac=aac` (HEVC e Opus são
-     * previstos mas não existem; ver desvios em 0).
+     * `st=idle|live`. Anuncia só o que a fonte implementa: `vc=h264`, mais `hevc` quando o aparelho tem
+     * HEVC por hardware ([videoCodecs]), e `ac=aac` (Opus é previsto, não existe).
      */
     fun build(
         deviceId: String,
@@ -36,12 +36,14 @@ object BspTxt {
         linkPort: Int,
         live: Boolean,
         hasAudio: Boolean = true,
+        videoCodecs: List<BspVideoCodec> = listOf(BspVideoCodec.H264),
     ): Map<String, String> {
         val txt = LinkedHashMap<String, String>()
         txt["v"] = BspProtocol.VERSION.toString()
         txt["id"] = deviceId
         txt["name"] = displayName
-        txt["vc"] = "h264"
+        // H.264 sempre primeiro: é o que qualquer receptor entende
+        txt["vc"] = (listOf(BspVideoCodec.H264) + videoCodecs).distinct().joinToString(",") { it.wire }
         if (hasAudio) txt["ac"] = "aac"
         txt["res"] = "${width}x$height@$fps"
         txt["auth"] = "link"

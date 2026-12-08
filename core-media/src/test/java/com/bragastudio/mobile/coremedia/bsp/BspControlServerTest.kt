@@ -7,6 +7,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -43,7 +44,23 @@ class BspControlServerTest {
             keyframeIntervalMs = 2000,
         )
 
+        val needsH264 = AtomicInteger()
+
         override fun streamParams() = params
+
+        override fun onReceiverNeedsH264() {
+            needsH264.incrementAndGet()
+        }
+
+        fun useHevc() {
+            val p = params!!
+            params = BspStreamParams(
+                video = BspVideoParams(1920, 1080, 60, 18_000, 1111, 96, byteArrayOf(0x42, 1), byteArrayOf(0x44, 1), 0, codec = "hevc", vps = byteArrayOf(0x40, 1)),
+                audio = p.audio,
+                net = p.net,
+                keyframeIntervalMs = p.keyframeIntervalMs,
+            )
+        }
     }
 
     private class RecordingListener : BspSessionListener {
@@ -317,6 +334,31 @@ class BspControlServerTest {
     }
 
     @Test
+    fun hevcStreamWelcomesAReceiverThatAnnouncesHevc() {
+        provider.useHevc()
+        val c = connect()
+        c.send(hello(caps = """"caps":{"video":["h264","hevc"],"aead":true},"""))
+        val v = c.readType("WELCOME").getJSONObject("video")
+        assertEquals("hevc", v.getString("codec"))
+        assertArrayEquals(byteArrayOf(0x40, 1), b64d.decode(v.getString("vps")))
+        assertEquals(0, provider.needsH264.get())
+    }
+
+    @Test
+    fun hevcStreamAsksForH264WhenTheReceiverOnlyHasH264() {
+        provider.useHevc()
+        val c = connect()
+        c.send(hello())
+        assertEquals("CODEC", c.read()!!.getString("code"))
+        assertEquals("a fonte é avisada para reiniciar em H.264", 1, provider.needsH264.get())
+        // o receptor sem H.264 continua só recusado
+        val d = connect()
+        d.send(hello(caps = """"caps":{"video":["av1"]},"""))
+        assertEquals("CODEC", d.read()!!.getString("code"))
+        assertEquals(1, provider.needsH264.get())
+    }
+
+    @Test
     fun unavailableSourceGetsErrorInternal() {
         provider.params = null
         val c = connect()
@@ -424,7 +466,8 @@ class BspControlServerTest {
     @Test
     fun floodingFasterThanTwentyMessagesPerSecondGetsErrorRateAndIsClosed() {
         val (c, _) = authenticate()
-        repeat(60) { c.send("""{"type":"TALLY","state":"PROGRAM"}""") }
+        // uma escrita só: o servidor fecha no 21º e, com escritas separadas, a próxima podia levar reset
+        c.send(List(60) { """{"type":"TALLY","state":"PROGRAM"}""" }.joinToString("\n"))
         var rate: JSONObject? = null
         while (rate == null) {
             val m = c.read() ?: break

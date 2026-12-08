@@ -53,4 +53,19 @@
         <item quantity="one">Ligada para %d receptor</item>
         <item quantity="other">Ligada para %d receptores</item>
     </plurals>
+    <!-- Qualidade de vídeo: bitrate máximo e codec -->
+    <string name="bsp_quality_title">Qualidade (bitrate máximo)</string>
+    <string name="bsp_quality_auto">Automático</string>
+    <string name="bsp_quality_auto_desc">Pela resolução e pelo fps (1080p30: 12 Mbps; 1080p60: 18 Mbps)</string>
+    <string name="bsp_quality_mbps">%d Mbps</string>
+    <string name="bsp_quality_high_desc">Precisa de Wi-Fi forte (5 GHz)</string>
+    <string name="bsp_quality_help">O bitrate cai sozinho se a rede perder pacotes e volta quando ela melhora.</string>
+    <string name="bsp_codec_title">Codec de vídeo</string>
+    <string name="bsp_codec_hevc">H.265 (HEVC)</string>
+    <string name="bsp_codec_hevc_desc">Melhor imagem no mesmo bitrate</string>
+    <string name="bsp_codec_hevc_unsupported">Este aparelho não tem HEVC por hardware</string>
+    <string name="bsp_codec_h264">H.264</string>
+    <string name="bsp_codec_h264_desc">Compatível com qualquer receptor</string>
+    <string name="bsp_codec_fallback">H.264 (sem HEVC neste aparelho)</string>
+    <string name="bsp_line_codec">Codec</string>
 </resources>

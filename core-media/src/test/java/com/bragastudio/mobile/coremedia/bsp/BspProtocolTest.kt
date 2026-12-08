@@ -239,6 +239,21 @@ class BspProtocolTest {
     }
 
     @Test
+    fun hevcWelcomeCarriesCodecAndVps() {
+        val vps = byteArrayOf(0x40, 1, 9)
+        val video = BspVideoParams(1920, 1080, 60, 18_000, 1, 96, byteArrayOf(0x42, 1), byteArrayOf(0x44, 1), 0, codec = "hevc", vps = vps)
+        val v = JSONObject(BspProtocol.welcome(1, "x", nonce16, video, null, BspNetParams(1200, 40, 0, false, 7071, true), 2000, proof32)).getJSONObject("video")
+        assertEquals("hevc", v.getString("codec"))
+        assertEquals(60, v.getInt("fps"))
+        assertArrayEquals(vps, Base64.getDecoder().decode(v.getString("vps")))
+        assertArrayEquals(byteArrayOf(0x42, 1), Base64.getDecoder().decode(v.getString("sps")))
+        assertArrayEquals(byteArrayOf(0x44, 1), Base64.getDecoder().decode(v.getString("pps")))
+        // H.264 nunca leva vps, mesmo que venha preenchido
+        val h264 = BspVideoParams(1920, 1080, 30, 12_000, 1, 96, null, null, 0, vps = vps)
+        assertFalse(JSONObject(BspProtocol.welcome(1, "x", nonce16, h264, null, BspNetParams(1200, 40, 0, false, 7071, true), 2000, proof32)).getJSONObject("video").has("vps"))
+    }
+
+    @Test
     fun deviceNameWithQuotesAndBackslashesIsEscapedCorrectly() {
         val video = BspVideoParams(1920, 1080, 30, 10_000, 1, 96, null, null, 0)
         val line = BspProtocol.welcome(1, "Câmera \"A\\B\"", nonce16, video, null, BspNetParams(1200, 80, 0, false, 7071, true), 2000, proof32)

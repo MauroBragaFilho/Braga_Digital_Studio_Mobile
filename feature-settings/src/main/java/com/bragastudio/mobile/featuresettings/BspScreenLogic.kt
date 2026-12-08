@@ -1,5 +1,9 @@
 package com.bragastudio.mobile.featuresettings
 
+import com.bragastudio.mobile.core.domain.BSP_BITRATE_AUTO
+import com.bragastudio.mobile.core.domain.BSP_BITRATE_OPTIONS_MBPS
+import com.bragastudio.mobile.core.domain.BSP_CODEC_H264
+import com.bragastudio.mobile.core.domain.BSP_CODEC_HEVC
 import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.coremedia.domain.BspStats
 
@@ -67,6 +71,18 @@ object BspScreenLogic {
 
     /** O nome digitado muda o nome da fonte? Compara já saneado (vazio = nome do aparelho), como o repositório grava. */
     fun nameChanged(typed: String, current: String, deviceName: String): Boolean = DeviceNaming.sourceName(typed, deviceName) != current
+
+    /** Opções do seletor de qualidade: automático primeiro, depois os máximos em Mbps. */
+    val bitrateOptions: List<Int> = listOf(BSP_BITRATE_AUTO) + BSP_BITRATE_OPTIONS_MBPS
+
+    /** Opções do seletor de codec, a preferida (HEVC) primeiro. */
+    val codecOptions: List<String> = listOf(BSP_CODEC_HEVC, BSP_CODEC_H264)
+
+    /** Codec que vai de fato ao ar: HEVC só com suporte de hardware no aparelho. */
+    fun effectiveCodec(preferred: String, hevcSupported: Boolean): String = if (preferred == BSP_CODEC_HEVC && hevcSupported) BSP_CODEC_HEVC else BSP_CODEC_H264
+
+    /** HEVC escolhido, mas o aparelho não tem: a tela avisa que vai H.264. */
+    fun codecFallsBack(preferred: String, hevcSupported: Boolean): Boolean = preferred == BSP_CODEC_HEVC && !hevcSupported
 
     /** Mensagem de erro curta e legível (corta textos técnicos longos). */
     fun readableError(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.length > MAX_ERROR_CHARS) it.take(MAX_ERROR_CHARS - 1) + "…" else it }

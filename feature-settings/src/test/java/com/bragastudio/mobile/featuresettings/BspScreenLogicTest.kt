@@ -1,5 +1,8 @@
 package com.bragastudio.mobile.featuresettings
 
+import com.bragastudio.mobile.core.domain.BSP_BITRATE_AUTO
+import com.bragastudio.mobile.core.domain.BSP_CODEC_H264
+import com.bragastudio.mobile.core.domain.BSP_CODEC_HEVC
 import com.bragastudio.mobile.coremedia.domain.BspStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,5 +91,21 @@ class BspScreenLogicTest {
         assertFalse(BspScreenLogic.nameChanged("", current = "Galaxy A51", deviceName = "Galaxy A51"))
         assertTrue(BspScreenLogic.nameChanged("", current = "Camera Palco", deviceName = "Galaxy A51"))
         assertTrue(BspScreenLogic.nameChanged("Camera 2", current = "Camera Palco", deviceName = "Galaxy A51"))
+    }
+
+    @Test
+    fun qualityOptionsAreAutomaticThenTenToTwentyFiveMbps() {
+        assertEquals(listOf(BSP_BITRATE_AUTO, 10, 15, 20, 25), BspScreenLogic.bitrateOptions)
+    }
+
+    @Test
+    fun hevcIsTheDefaultOnlyWithHardwareSupport() {
+        assertEquals(listOf(BSP_CODEC_HEVC, BSP_CODEC_H264), BspScreenLogic.codecOptions)
+        assertEquals(BSP_CODEC_HEVC, BspScreenLogic.effectiveCodec(BSP_CODEC_HEVC, hevcSupported = true))
+        assertEquals(BSP_CODEC_H264, BspScreenLogic.effectiveCodec(BSP_CODEC_HEVC, hevcSupported = false))
+        assertEquals(BSP_CODEC_H264, BspScreenLogic.effectiveCodec(BSP_CODEC_H264, hevcSupported = true))
+        assertTrue(BspScreenLogic.codecFallsBack(BSP_CODEC_HEVC, hevcSupported = false))
+        assertFalse(BspScreenLogic.codecFallsBack(BSP_CODEC_HEVC, hevcSupported = true))
+        assertFalse(BspScreenLogic.codecFallsBack(BSP_CODEC_H264, hevcSupported = false))
     }
 }

@@ -5,13 +5,16 @@ package com.bragastudio.mobile.coremedia.bsp
  * Puro e testável: o relógio é injetado e a saída é [bitrateBps] (o chamador aplica no codificador).
  *
  * - **Piso** [floorBps]: 2 Mbps a 1080p, proporcional à área, mínimo de 1 Mbps ([floorBpsFor]).
- * - **Teto**: o bitrate configurado ([configuredBps]) vezes o fator térmico: `MODERATE` × 0,7,
- *   `SEVERE` ou pior × 0,5 ([onThermalStatus]). Se o teto cair abaixo do atual, o atual desce na hora.
+ * - **Teto**: o bitrate configurado ([configuredBps], o máximo da tela ou o automático por resolução e
+ *   fps) vezes o fator térmico: `MODERATE` × 0,7, `SEVERE` ou pior × 0,5 ([onThermalStatus]). Se o teto
+ *   cair abaixo do atual, o atual desce na hora. [setConfiguredBps] troca o máximo com a fonte no ar.
  * - **Redução** (× 0,85, sem passar do piso) se um REPORT trouxer `lossFracV > 5%` (>= 13/255), ou
- *   `delayGradUs > 0` pela 2ª vez seguida, ou `bufferMs < 20`. Reduz se QUALQUER sessão pedir.
+ *   `delayGradUs > 0` pela 2ª vez seguida, ou `bufferMs < 20` pela 2ª vez seguida (um buffer baixo
+ *   isolado no preset de 40 ms é comum e não indica congestionamento; com perda no mesmo REPORT, vale
+ *   já no 1º). Reduz se QUALQUER sessão pedir.
  * - **Aumento** (× 1,05, sem passar do teto) quando TODAS as sessões ativas têm 12 REPORTs seguidos com
- *   `lossFracV == 0` e `delayGradUs <= 0` (e sem pedido de redução). A contagem não zera depois de um
- *   aumento: com o canal limpo, sobe 5% por segundo (limite abaixo).
+ *   `lossFracV == 0`, `delayGradUs <= 0` e `bufferMs >= 20` (e sem pedido de redução). A contagem não
+ *   zera depois de um aumento: com o canal limpo, sobe 5% por segundo (limite abaixo).
  * - No máximo **1 mudança por segundo** (a térmica também conta, mas nunca espera).
  * - Se as reduções por rede acumularem mais de 30% numa janela de 5 s, pede um IDR
  *   ([consumeKeyframeRequest]). Reduções térmicas não contam (não há perda a recuperar).
@@ -21,7 +24,7 @@ package com.bragastudio.mobile.coremedia.bsp
  * Thread-safe (métodos sincronizados): REPORTs vêm da thread de retorno, o térmico do laço de 500 ms.
  */
 class BspBitrateController(
-    val configuredBps: Int,
+    configuredBps: Int,
     floorBps: Int,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
@@ -30,6 +33,9 @@ class BspBitrateController(
         const val LOSS_FRAC_DECREASE = 13
         const val MIN_BUFFER_MS = 20
         const val DELAY_GRAD_REPORTS = 2
+
+        /** REPORTs seguidos com `bufferMs < 20` (sem perda) para reduzir. */
+        const val LOW_BUFFER_REPORTS = 2
         const val CLEAN_REPORTS = 12
         const val DECREASE_FACTOR = 0.85
         const val INCREASE_FACTOR = 1.05
@@ -67,12 +73,21 @@ class BspBitrateController(
 
     private class SessionState {
         var delayGradStreak = 0
+        var lowBufferStreak = 0
         var cleanStreak = 0
         var lastValidMs = NEVER
     }
 
+    private val requestedFloorBps = floorBps
+
+    /** Máximo configurado (sem o fator térmico). */
+    @get:Synchronized
+    var configuredBps: Int = configuredBps
+        private set
+
     /** Piso efetivo (nunca acima do configurado). */
-    val floorBps: Int = minOf(floorBps, configuredBps)
+    @get:Synchronized
+    val floorBps: Int get() = minOf(requestedFloorBps, configuredBps)
 
     private val sessions = HashMap<Int, SessionState>()
 
@@ -113,19 +128,39 @@ class BspBitrateController(
         val s = sessions.getOrPut(sessionId) { SessionState() }
         if (s.lastValidMs != NEVER && now - s.lastValidMs > STALE_MS) {
             s.delayGradStreak = 0
+            s.lowBufferStreak = 0
             s.cleanStreak = 0
         }
         s.lastValidMs = now
         s.delayGradStreak = if (report.delayGradientUs > 0) s.delayGradStreak + 1 else 0
+        val lowBuffer = report.bufferMs < MIN_BUFFER_MS
+        s.lowBufferStreak = if (lowBuffer) s.lowBufferStreak + 1 else 0
         val wantsDecrease = report.lossFracVideo >= LOSS_FRAC_DECREASE ||
             s.delayGradStreak >= DELAY_GRAD_REPORTS ||
-            report.bufferMs < MIN_BUFFER_MS
-        s.cleanStreak = if (!wantsDecrease && report.lossFracVideo == 0 && report.delayGradientUs <= 0) s.cleanStreak + 1 else 0
+            (lowBuffer && (s.lowBufferStreak >= LOW_BUFFER_REPORTS || report.lossFracVideo > 0))
+        s.cleanStreak = if (!wantsDecrease && !lowBuffer && report.lossFracVideo == 0 && report.delayGradientUs <= 0) s.cleanStreak + 1 else 0
 
         if (lastChangeMs != NEVER && now - lastChangeMs < MIN_CHANGE_INTERVAL_MS) return false
         if (wantsDecrease) return decrease(now)
         if (bitrateBps < ceilingBps && allSessionsAllowIncrease(now)) return increase(now)
         return false
+    }
+
+    /**
+     * Novo máximo (o usuário trocou a qualidade com a fonte no ar). O bitrate vai direto ao novo teto
+     * (com o fator térmico): é a escolha explícita do usuário; se a rede reclamar, os REPORTs descem
+     * de novo. Devolve true se [bitrateBps] mudou.
+     */
+    @Synchronized
+    fun setConfiguredBps(bps: Int): Boolean {
+        if (bps <= 0 || bps == configuredBps) return false
+        configuredBps = bps
+        ceilingBps = maxOf(floorBps, (configuredBps * thermalFactor(thermalStatus)).toInt())
+        if (bitrateBps == ceilingBps) return false
+        bitrateBps = ceilingBps
+        lastChangeMs = clockMs()
+        changes++
+        return true
     }
 
     /** Estado térmico de `PowerManager.currentThermalStatus` (0 sem API 29). Devolve true se [bitrateBps] mudou. */

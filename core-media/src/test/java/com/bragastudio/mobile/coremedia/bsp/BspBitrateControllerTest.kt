@@ -57,10 +57,51 @@ class BspBitrateControllerTest {
     }
 
     @Test
-    fun receiverBufferBelow20msReduces() {
+    fun receiverBufferBelow20msReducesOnlyOnTheSecondReportInARow() {
         assertFalse(at(0) { report(buffer = 20) })
-        assertTrue(at(250) { report(buffer = 19) })
+        assertFalse("1º abaixo de 20 ms: comum no preset de 40 ms", at(250) { report(buffer = 19) })
+        assertFalse("não seguidos", at(500) { report(buffer = 40) })
+        assertFalse(at(750) { report(buffer = 12) })
+        assertTrue("2º seguido", at(1_000) { report(buffer = 15) })
         assertEquals(8_500_000, ctl.bitrateBps)
+    }
+
+    @Test
+    fun lowBufferWithRealLossReducesAtOnce() {
+        assertTrue("buffer baixo + perda (mesmo < 5%)", at(0) { report(buffer = 10, loss = 1) })
+        assertEquals(8_500_000, ctl.bitrateBps)
+    }
+
+    @Test
+    fun lowBufferIsNeverACleanReport() {
+        assertTrue(at(0) { report(loss = 50) })
+        // buffer baixo isolado, alternado com normal: não reduz, mas zera a contagem de limpos
+        var t = 0L
+        for (i in 1..20) {
+            t += 250
+            assertFalse("t=$t", at(t) { report(buffer = if (i % 2 == 0) 10 else 100) })
+        }
+        assertEquals(8_500_000, ctl.bitrateBps)
+    }
+
+    @Test
+    fun configuredBitrateChangesTheCeilingAndJumpsToIt() {
+        assertTrue(at(0) { report(loss = 50) })
+        assertEquals(8_500_000, ctl.bitrateBps)
+        assertTrue("o usuário subiu para 20 Mbps", ctl.setConfiguredBps(20_000_000))
+        assertEquals(20_000_000, ctl.ceilingBps)
+        assertEquals(20_000_000, ctl.bitrateBps)
+        assertFalse("mesmo valor", ctl.setConfiguredBps(20_000_000))
+        assertTrue(ctl.onThermalStatus(BspBitrateController.THERMAL_MODERATE))
+        assertEquals(14_000_000, ctl.bitrateBps)
+        assertTrue("com o aquecimento o teto novo também é reduzido", ctl.setConfiguredBps(10_000_000))
+        assertEquals(7_000_000, ctl.ceilingBps)
+        assertEquals(7_000_000, ctl.bitrateBps)
+        assertFalse(ctl.setConfiguredBps(0))
+        assertEquals("o piso nunca passa do teto", floor, ctl.floorBps)
+        assertTrue(ctl.setConfiguredBps(1_500_000))
+        assertEquals(1_500_000, ctl.floorBps)
+        assertEquals(1_500_000, ctl.bitrateBps)
     }
 
     @Test

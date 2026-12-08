@@ -127,6 +127,15 @@ class BspTxtTest {
     }
 
     @Test
+    fun txtAnnouncesHevcAfterH264WhenTheDeviceEncodesIt() {
+        val both = BspTxt.build("i", "n", 1920, 1080, 60, 8080, live = false, videoCodecs = listOf(BspVideoCodec.HEVC))
+        assertEquals("h264,hevc", both["vc"])
+        val dup = BspTxt.build("i", "n", 1920, 1080, 60, 8080, live = false, videoCodecs = listOf(BspVideoCodec.HEVC, BspVideoCodec.H264))
+        assertEquals("h264,hevc", dup["vc"])
+        assertEquals("h264", BspTxt.build("i", "n", 1920, 1080, 60, 8080, live = false, videoCodecs = emptyList())["vc"])
+    }
+
+    @Test
     fun audioRecordIsOmittedWithoutAudio() {
         assertFalse(BspTxt.build("i", "n", 1920, 1080, 30, 8080, live = false, hasAudio = false).containsKey("ac"))
     }

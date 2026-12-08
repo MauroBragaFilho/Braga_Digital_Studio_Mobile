@@ -11,6 +11,7 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import com.bragastudio.mobile.core.domain.BspSettings
 import com.bragastudio.mobile.core.domain.VideoSettings
 import com.bragastudio.mobile.core.domain.VideoSources
 import com.bragastudio.mobile.corecapture.domain.AudioCaptureService
@@ -22,6 +23,7 @@ import com.bragastudio.mobile.corecapture.domain.CaptureState
 import com.bragastudio.mobile.corecapture.domain.ManualLimits
 import com.bragastudio.mobile.coremedia.bsp.BspMeta
 import com.bragastudio.mobile.coremedia.bsp.BspMetaSource
+import com.bragastudio.mobile.coremedia.bsp.BspVideoCodec
 import com.bragastudio.mobile.coremedia.service.CaptureForegroundService
 import com.bragastudio.mobile.network.LinkTelemetry
 import javax.inject.Inject
@@ -99,6 +101,9 @@ class MediaGraph @Inject constructor(
 
         /** Espera ao renomear o NDI antes de reiniciar o sender (evita reiniciar a cada tecla). */
         const val NDI_RENAME_DEBOUNCE_MS = 500L
+
+        /** Espera a câmera assentar no fps novo antes de reiniciar o encoder do BSP. */
+        const val BSP_FPS_SETTLE_MS = 1_000L
     }
 
     /** Saídas de transmissão tratadas pela interface comum (erros/estado); métodos específicos ficam em cada manager. */
@@ -392,28 +397,54 @@ class MediaGraph @Inject constructor(
     // BSP
     // ---------------------------------------------------------------------------------------
 
-    suspend fun startBsp(sourceName: String, resolution: String = "FHD", fps: Int = 30) {
-        bspLifecycleMutex.withLock {
-            // BSP não segura a sessão fora do Monitor (só REC): sem âncora de processo/FGS.
-            // Mesma tabela do NDI/gravação; quadro retrato/paisagem escolhido AGORA e fixo até parar.
-            val (baseWidth, baseHeight) = ResolutionTable.stream(resolution)
-            val (width, height) = nativeRenderer.chooseOutputFrameSize(baseWidth, baseHeight)
+    /** Preferências da partida atual do BSP: os reinícios (fps, codec, receptor sem HEVC) reusam. */
+    @Volatile private var bspStartSettings: BspSettings? = null
 
-            // Criar o encoder bloqueia (HAL): fora da Main.
-            val surface = withContext(Dispatchers.IO) { bspManager.start(sourceName, width, height, fps) }
-            if (surface != null) {
-                nativeRenderer.setBspSurface(surface, width, height)
-                Log.i(TAG, "BSP iniciado como '$sourceName' em ${width}x$height (aguardando receptores)")
-            }
-        }
+    /** fps CONFIGURADO da câmera na partida do BSP: só a troca pelo usuário reinicia (não a exposição manual). */
+    @Volatile private var bspStartConfiguredFps = 0
+
+    suspend fun startBsp(settings: BspSettings) {
+        bspLifecycleMutex.withLock { startBspLocked(settings) }
     }
 
     suspend fun stopBsp() {
+        bspLifecycleMutex.withLock { stopBspLocked() }
+    }
+
+    /** Para e sobe de novo sob a MESMA trava (nenhum outro coletor entra no meio). */
+    private suspend fun restartBsp(settings: BspSettings, reason: String) {
         bspLifecycleMutex.withLock {
-            nativeRenderer.setBspSurface(null)
-            delay(100) // mesmo motivo do stopNdi: dar tempo da thread nativa soltar a EGLSurface
-            bspManager.stop()
+            Log.i(TAG, "Reiniciando o BSP: $reason")
+            if (bspManager.isBspActive.value) stopBspLocked()
+            startBspLocked(settings)
         }
+    }
+
+    private suspend fun startBspLocked(settings: BspSettings) {
+        // BSP não segura a sessão fora do Monitor (só REC): sem âncora de processo/FGS.
+        // Mesma tabela do NDI/gravação; quadro retrato/paisagem escolhido AGORA e fixo até parar.
+        val (baseWidth, baseHeight) = ResolutionTable.stream(settings.resolution)
+        val (width, height) = nativeRenderer.chooseOutputFrameSize(baseWidth, baseHeight)
+        // fps real da captura (24/30/60): o que a câmera entrega, ou o configurado se ela não informa
+        val fps = effectiveFps.value
+        bspStartSettings = settings
+        bspStartConfiguredFps = configuredFpsState.value
+        val codec = BspVideoCodec.fromWire(settings.videoCodec) ?: BspVideoCodec.HEVC
+
+        // Criar o encoder bloqueia (HAL): fora da Main.
+        val surface = withContext(Dispatchers.IO) {
+            bspManager.start(settings.cameraName, width, height, fps, settings.maxBitrateMbps, codec)
+        }
+        if (surface != null) {
+            nativeRenderer.setBspSurface(surface, width, height)
+            Log.i(TAG, "BSP iniciado como '${settings.cameraName}' em ${width}x$height@$fps (aguardando receptores)")
+        }
+    }
+
+    private suspend fun stopBspLocked() {
+        nativeRenderer.setBspSurface(null)
+        delay(100) // mesmo motivo do stopNdi: dar tempo da thread nativa soltar a EGLSurface
+        bspManager.stop()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1285,20 +1316,55 @@ class MediaGraph @Inject constructor(
         // ✅ Coleta BSP Settings (modo servidor descobrível, v2): ligar anuncia `_bsp._tcp` e abre o controle.
         // O nome anunciado é o da fonte BSP (BspSettings.cameraName, independente do NDI); mudou com o BSP
         // ligado: reinicia a fonte.
+        // Trocar o codec também reinicia (encoder novo); o bitrate máximo vale na hora, sem reiniciar.
         collectGuarded("bspSettings", settingsRepository.bspSettings) { settings ->
             val name = settings.cameraName
             bspManager.allowPlainMedia = settings.allowPlainMedia
             val isBspActive = bspManager.isBspActive.value
+            val codec = BspVideoCodec.fromWire(settings.videoCodec) ?: BspVideoCodec.HEVC
+            if (!settings.isEnabled || codec != bspManager.requestedCodec) bspManager.clearCodecFallback()
             when {
-                settings.isEnabled && !isBspActive -> startBsp(name, settings.resolution, settings.fps)
+                settings.isEnabled && !isBspActive -> startBsp(settings)
 
                 !settings.isEnabled && isBspActive -> stopBsp()
 
-                settings.isEnabled && isBspActive && name != bspManager.activeSourceName -> {
-                    stopBsp()
-                    startBsp(name, settings.resolution, settings.fps)
+                settings.isEnabled && isBspActive && name != bspManager.activeSourceName -> restartBsp(settings, "nome da fonte")
+
+                settings.isEnabled && isBspActive && codec != bspManager.requestedCodec -> restartBsp(settings, "codec ${codec.wire}")
+
+                settings.isEnabled && isBspActive -> {
+                    bspStartSettings = settings
+                    bspManager.setMaxBitrate(settings.maxBitrateMbps)
                 }
             }
+        }
+
+        // fps da câmera trocado pelo usuário com o BSP ligado: espera a câmera assentar no fps novo
+        // (1 s) e reinicia o encoder com ele. Variação só do fps efetivo (exposição manual longa) não
+        // reinicia: derrubaria os receptores a cada ajuste do obturador.
+        collectGuarded(
+            "bspFps",
+            combine(configuredFpsState, effectiveFps) { configured, effective -> configured to effective }
+                .distinctUntilChanged()
+                .transformLatest {
+                    delay(BSP_FPS_SETTLE_MS)
+                    emit(it)
+                },
+        ) { (configured, effective) ->
+            val settings = bspStartSettings ?: return@collectGuarded
+            if (!bspManager.isBspActive.value || configured == bspStartConfiguredFps) return@collectGuarded
+            if (effective == bspManager.activeFps) {
+                // a câmera não mudou de fato (o HAL limitou): só registra a troca
+                bspStartConfiguredFps = configured
+                return@collectGuarded
+            }
+            restartBsp(settings, "fps da câmera ${bspManager.activeFps} -> $effective")
+        }
+
+        // Receptor que só aceita H.264 com o fluxo em HEVC: reinicia em H.264 (o BspManager guarda a escolha).
+        collectGuarded("bspRestart", bspManager.restartRequests) { reason ->
+            val settings = bspStartSettings ?: return@collectGuarded
+            if (bspManager.isBspActive.value) restartBsp(settings, reason)
         }
 
         // Só informa o BSP se há quadros fluindo (sessão viva): não decide nada do ciclo de vida.

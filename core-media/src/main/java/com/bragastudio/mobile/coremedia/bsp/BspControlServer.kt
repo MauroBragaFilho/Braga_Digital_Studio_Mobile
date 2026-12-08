@@ -49,6 +49,12 @@ interface BspSessionProvider {
 
     /** Parâmetros atuais, ou null se a fonte ainda não está pronta (encoder parado). */
     fun streamParams(): BspStreamParams?
+
+    /**
+     * Um receptor só aceita H.264 e o fluxo é HEVC: a fonte deve reiniciar em H.264 (a sessão dele foi
+     * recusada com `CODEC` e entra na reconexão seguinte). Chamado na thread da sessão: não bloqueie.
+     */
+    fun onReceiverNeedsH264() = Unit
 }
 
 /** Quem consome os eventos de sessão (o `BspManager`). Chamado em threads da sessão: não bloqueie. */
@@ -475,8 +481,18 @@ class BspControlServer(
             return null
         }
 
-        if (hello.videoCodecs.isNotEmpty() && "h264" !in hello.videoCodecs) return fail(BspError.CODEC, "sem codec de vídeo em comum (h264)")
         val params = provider.streamParams() ?: return fail(BspError.INTERNAL, "fonte indisponível")
+        val streamCodec = BspVideoCodec.fromWire(params.video.codec) ?: BspVideoCodec.H264
+        when (BspCodecNegotiation.negotiate(streamCodec, hello.videoCodecs)) {
+            BspCodecNegotiation.Outcome.ACCEPT -> Unit
+
+            BspCodecNegotiation.Outcome.NEEDS_H264 -> {
+                provider.onReceiverNeedsH264()
+                return fail(BspError.CODEC, "receptor sem ${streamCodec.wire}: a fonte vai reiniciar em h264")
+            }
+
+            BspCodecNegotiation.Outcome.REJECT -> return fail(BspError.CODEC, "sem codec de vídeo em comum (${streamCodec.wire})")
+        }
         val wantAead = hello.aead != false
         if (!wantAead && !provider.allowPlainMedia) return fail(BspError.FORMAT, "mídia sem criptografia não permitida")
         val sendAudio = params.audio != null && (hello.audioCodecs == null || "aac" in hello.audioCodecs)

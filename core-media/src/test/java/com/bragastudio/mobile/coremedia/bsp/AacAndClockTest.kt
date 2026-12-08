@@ -213,13 +213,32 @@ class AudioPtsTest {
 
 class BspBitrateTest {
     @Test
-    fun bitrateScalesWithAreaAndIsClamped() {
-        assertEquals(10_000_000, BspManager.bitrateBpsFor(1920, 1080))
-        assertEquals(10_000_000, BspManager.bitrateBpsFor(1080, 1920))
-        assertEquals(4_444_444, BspManager.bitrateBpsFor(1280, 720))
-        assertEquals(17_777_777, BspManager.bitrateBpsFor(2560, 1440))
-        assertEquals(25_000_000, BspManager.bitrateBpsFor(3840, 2160))
-        assertEquals(4_000_000, BspManager.bitrateBpsFor(640, 360))
+    fun bitrateScalesWithAreaAndFpsAndIsClamped() {
+        assertEquals(12_000_000, BspManager.bitrateBpsFor(1920, 1080, 30))
+        assertEquals(12_000_000, BspManager.bitrateBpsFor(1080, 1920, 30))
+        assertEquals("1080p60: 1,5x", 18_000_000, BspManager.bitrateBpsFor(1920, 1080, 60))
+        assertEquals(10_531_000.0, BspManager.bitrateBpsFor(1920, 1080, 24).toDouble(), 5_000.0)
+        assertEquals(5_333_333.0, BspManager.bitrateBpsFor(1280, 720, 30).toDouble(), 2.0)
+        assertEquals(8_000_000.0, BspManager.bitrateBpsFor(1280, 720, 60).toDouble(), 2.0)
+        assertEquals(21_333_333.0, BspManager.bitrateBpsFor(2560, 1440, 30).toDouble(), 2.0)
+        assertEquals(25_000_000, BspManager.bitrateBpsFor(2560, 1440, 60))
+        assertEquals(25_000_000, BspManager.bitrateBpsFor(3840, 2160, 30))
+        assertEquals(4_000_000, BspManager.bitrateBpsFor(640, 360, 30))
+        assertEquals("fps 0 não quebra", 4_000_000, BspManager.bitrateBpsFor(640, 360, 0))
+    }
+
+    @Test
+    fun ceilingFollowsTheChosenMaximumOrTheAutomaticValue() {
+        assertEquals(18_000_000, BspManager.ceilingBpsFor(1920, 1080, 60, 0))
+        assertEquals(10_000_000, BspManager.ceilingBpsFor(1920, 1080, 60, 10))
+        assertEquals(25_000_000, BspManager.ceilingBpsFor(1920, 1080, 30, 25))
+        assertEquals("nunca acima de 25 Mbps", 25_000_000, BspManager.ceilingBpsFor(1920, 1080, 30, 40))
+    }
+
+    @Test
+    fun codecLabelNamesTheCodecAndProfile() {
+        assertEquals("H.265 (HEVC) · Main 4.1 CBR", BspManager.codecLabel(BspVideoCodec.HEVC, "Main 4.1 CBR"))
+        assertEquals("H.264", BspManager.codecLabel(BspVideoCodec.H264, ""))
     }
 }
 

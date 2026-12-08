@@ -2,14 +2,14 @@
 
 Objetivo: tirar toda dependência do BSP em relação ao NDI, sem remover o NDI (isso fica para a Fase 4). Referência: `CONTEXTO_BSP_E_NDI.md`, seções 5.1 ("Acoplamentos com o BSP a desfazer") e 5.2.
 
-## Release de teste (estado em 07/12, 20h25)
+## Release de teste (estado em 07/12, 20h50)
 
 | | BDSM (celular) | Braga Link (OBS) |
 |---|---|---|
-| Commit no `main` | `a07cfe5` (traz as Fases 1, 2 e 3) | `7f40015` |
+| Commit no `main` | `a07cfe5` (Fases 1, 2 e 3) + `f9836b2` (só teste e este resumo) | `7f40015` |
 | Tag e Release | `v1.3.0`: APK, AAB e `mapping.txt` | `v1.2.0`: instalador, zip e PDB |
 | CI da Release | passou | passou; o `src/` da Fase 3 compilou no MSVC |
-| CI do `main` | **falhou num teste instável** (ver abaixo) | passou |
+| CI do `main` | falhou no `a07cfe5` por um teste instável; **passou no `f9836b2`** | passou |
 
 - **Links:**
   - https://github.com/MauroBragaFilho/Braga_Digital_Studio_Mobile/releases/tag/v1.3.0
@@ -21,12 +21,12 @@ Objetivo: tirar toda dependência do BSP em relação ao NDI, sem remover o NDI 
   - dock registrado;
   - nenhum erro do plugin.
   - O backup da 1.1.0 está em `%LOCALAPPDATA%\BDSM-Link-backup\1.1.0-2026-12-07`.
-- **CI do `main` do BDSM:** 340 testes, 1 falha, em `BspSenderTest.sealedPacketsAreDecryptableOnlyWithTheSessionKey`. A falha é do teste, não do app:
+- **CI do `main` do BDSM no `a07cfe5`:** 340 testes, 1 falha, em `BspSenderTest.sealedPacketsAreDecryptableOnlyWithTheSessionKey`. A falha é do teste, não do app:
   - o teste confere `sender.bytesSent` assim que o pacote chega ao receptor;
   - a thread de envio só soma os bytes depois do `socket.send`;
   - no runner do GitHub, a leitura ganhou a corrida.
   - Aqui o mesmo teste passou nas duas rodadas (752 e 693 testes).
-  - **Corrigido no working tree, ainda sem commit:** esse teste e o `plainPacketsReachTheReceiverInOrderAndSpreadOverTime`, que tinha a mesma corrida, agora esperam o contador (até 4 s, com o `waitUntil` que os testes da Fase 2 já usavam) antes de conferir o valor exato.
+  - **Corrigido no `f9836b2` (enviado ao `main`, CI verde):** esse teste e o `plainPacketsReachTheReceiverInOrderAndSpreadOverTime`, que tinha a mesma corrida, agora esperam o contador (até 4 s, com o `waitUntil` que os testes da Fase 2 já usavam) antes de conferir o valor exato.
     - O `BspSenderTest` passou em 5 rodadas seguidas (11 de 11).
     - O `core-media` inteiro passou com 368 testes e 0 falhas, e o ktlint está limpo.
     - O código do app não mudou.

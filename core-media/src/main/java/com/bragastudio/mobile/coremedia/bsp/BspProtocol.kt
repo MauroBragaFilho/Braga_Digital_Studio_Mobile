@@ -88,7 +88,11 @@ sealed class HelloParse {
     class Rejected(val code: String, val message: String, val supportedVersions: List<Int>? = null) : HelloParse()
 }
 
-/** Parâmetros que a fonte escolheu (vão no WELCOME). Valores não nulos são obrigatórios; sps/pps podem faltar até o encoder produzi-los. */
+/**
+ * Parâmetros que a fonte escolheu (vão no WELCOME). Valores não nulos são obrigatórios; vps/sps/pps
+ * podem faltar até o encoder produzi-los. [codec] é o nome do protocolo ("h264" ou "hevc"); [vps] só
+ * existe no HEVC.
+ */
 class BspVideoParams(
     val width: Int,
     val height: Int,
@@ -99,6 +103,8 @@ class BspVideoParams(
     val sps: ByteArray?,
     val pps: ByteArray?,
     val orientation: Int,
+    val codec: String = BspVideoCodec.H264.wire,
+    val vps: ByteArray? = null,
 )
 
 class BspAudioParams(
@@ -243,7 +249,7 @@ object BspProtocol {
         sourceProof: ByteArray,
     ): String {
         val v = JSONObject()
-            .put("codec", "h264")
+            .put("codec", video.codec)
             .put("width", video.width)
             .put("height", video.height)
             .put("fps", video.fps)
@@ -251,8 +257,9 @@ object BspProtocol {
             .put("ssrc", video.ssrc.toLong() and 0xFFFFFFFFL)
             .put("pt", video.payloadType)
             .put("orientation", video.orientation)
-        // SPS/PPS só existem depois que o encoder os entrega (a câmera pode ainda não ter produzido quadro);
-        // quando faltam, o receptor os recebe no fluxo (STAP-A antes de cada IDR, 5.2).
+        // VPS/SPS/PPS só existem depois que o encoder os entrega (a câmera pode ainda não ter produzido
+        // quadro); quando faltam, o receptor os recebe no fluxo (STAP-A ou AP antes de cada quadro-chave, 5.2).
+        if (video.codec == BspVideoCodec.HEVC.wire) video.vps?.let { v.put("vps", encode(it)) }
         video.sps?.let { v.put("sps", encode(it)) }
         video.pps?.let { v.put("pps", encode(it)) }
         val o = JSONObject()

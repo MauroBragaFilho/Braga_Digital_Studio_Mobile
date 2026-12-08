@@ -50,7 +50,7 @@ class H264RtpPacketizer(
     private val ssrc: Int = Random.nextInt(1, Int.MAX_VALUE),
     initialSequenceNumber: Int = Random.nextInt(0x10000),
     private val maxPayload: Int = MAX_RTP_PAYLOAD,
-) {
+) : BspVideoPacketizer {
     companion object {
         const val CLOCK_RATE_HZ = 90_000L
 
@@ -70,18 +70,16 @@ class H264RtpPacketizer(
     private var seq = initialSequenceNumber and 0xFFFF
     private val packet = ByteArray(RTP_HEADER_SIZE + maxPayload)
 
-    private var nalStart = IntArray(32)
-    private var nalEnd = IntArray(32)
-    private var nalCount = 0
+    private val nals = NalTable()
 
     @Volatile private var cachedSps: ByteArray? = null
 
     @Volatile private var cachedPps: ByteArray? = null
 
-    @Volatile var packetsSent = 0L
+    @Volatile override var packetsSent = 0L
         private set
 
-    @Volatile var bytesSent = 0L
+    @Volatile override var bytesSent = 0L
         private set
 
     val currentSsrc: Int get() = ssrc
@@ -95,6 +93,9 @@ class H264RtpPacketizer(
         cachedPps = pps?.copyOf()
     }
 
+    /** O H.264 não tem VPS: só SPS e PPS valem. */
+    override fun setParameterSets(params: BspParameterSets) = setParameterSets(params.sps, params.pps)
+
     /** Conveniência: converte o PTS do MediaCodec (µs) para o relógio de 90 kHz e empacota todo o [data]. */
     fun sendEncodedFrame(data: ByteArray, presentationTimeUs: Long) = sendAccessUnit(data, 0, data.size, (presentationTimeUs * CLOCK_RATE_HZ / 1_000_000L) and 0xFFFFFFFFL)
 
@@ -102,10 +103,13 @@ class H264RtpPacketizer(
      * Empacota o access unit em `data[offset until offset+length]`. [rtpTimestamp] (90 kHz, 32 bits) é
      * o mesmo para todos os pacotes do quadro.
      */
-    fun sendAccessUnit(data: ByteArray, offset: Int, length: Int, rtpTimestamp: Long) {
+    override fun sendAccessUnit(data: ByteArray, offset: Int, length: Int, rtpTimestamp: Long) {
         if (length <= 0) return
-        scanNals(data, offset, length)
+        nals.scan(data, offset, length)
+        val nalCount = nals.count
         if (nalCount == 0) return
+        val nalStart = nals.start
+        val nalEnd = nals.end
 
         var leading = 0
         while (leading < nalCount && isParameterSet(data[nalStart[leading]])) leading++
@@ -137,58 +141,9 @@ class H264RtpPacketizer(
         return type == NAL_SPS || type == NAL_PPS
     }
 
-    /** Preenche a tabela de NALs do buffer Annex-B (3 ou 4 bytes de start code); sem start code vira um NAL só. */
-    private fun scanNals(data: ByteArray, offset: Int, length: Int) {
-        nalCount = 0
-        val end = offset + length
-        var i = offset
-        while (i + 2 < end) {
-            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()) {
-                if (nalCount > 0) closeNal(data, i)
-                addNalStart(i + 3)
-                i += 3
-            } else {
-                i++
-            }
-        }
-        if (nalCount == 0) {
-            addNalStart(offset)
-            nalEnd[0] = end
-            nalCount = 1
-            return
-        }
-        closeNal(data, end)
-        // descarta NAL vazio (start codes consecutivos)
-        var w = 0
-        for (r in 0 until nalCount) {
-            if (nalEnd[r] > nalStart[r]) {
-                nalStart[w] = nalStart[r]
-                nalEnd[w] = nalEnd[r]
-                w++
-            }
-        }
-        nalCount = w
-    }
-
-    private fun addNalStart(pos: Int) {
-        if (nalCount == nalStart.size) {
-            nalStart = nalStart.copyOf(nalCount * 2)
-            nalEnd = nalEnd.copyOf(nalCount * 2)
-        }
-        nalStart[nalCount] = pos
-        nalEnd[nalCount] = pos
-        nalCount++
-    }
-
-    /** Fecha o último NAL em [pos] tirando os zeros finais (parte do start code de 4 bytes). */
-    private fun closeNal(data: ByteArray, pos: Int) {
-        var e = pos
-        val s = nalStart[nalCount - 1]
-        while (e > s && data[e - 1] == 0.toByte()) e--
-        nalEnd[nalCount - 1] = e
-    }
-
     private fun sendParameterSets(data: ByteArray, from: Int, to: Int, ts: Long, marker: Boolean) {
+        val nalStart = nals.start
+        val nalEnd = nals.end
         var total = 1
         for (i in from until to) total += 2 + (nalEnd[i] - nalStart[i])
         if (total > maxPayload) {

@@ -20,8 +20,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
@@ -53,11 +55,13 @@ import com.bragastudio.mobile.common.components.BdsmGroupedList
 import com.bragastudio.mobile.common.components.BdsmScreen
 import com.bragastudio.mobile.common.components.BdsmTextButton
 import com.bragastudio.mobile.common.components.BigButtonTone
+import com.bragastudio.mobile.common.components.ChoiceDialog
 import com.bragastudio.mobile.common.components.DetailLine
 import com.bragastudio.mobile.common.components.SettingsItem
 import com.bragastudio.mobile.common.components.SettingsSwitchItem
 import com.bragastudio.mobile.common.ui.theme.BdsmTheme
 import com.bragastudio.mobile.common.ui.theme.bdsmIsShortLandscape
+import com.bragastudio.mobile.core.domain.BSP_CODEC_HEVC
 import com.bragastudio.mobile.coremedia.domain.BspReceiver
 import com.bragastudio.mobile.coremedia.domain.BspStats
 
@@ -75,6 +79,8 @@ fun BspScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var detailsOpen by rememberSaveable { mutableStateOf(false) }
     var nameOpen by rememberSaveable { mutableStateOf(false) }
+    var qualityOpen by rememberSaveable { mutableStateOf(false) }
+    var codecOpen by rememberSaveable { mutableStateOf(false) }
 
     BdsmScreen(
         title = stringResource(R.string.module_bsp),
@@ -84,7 +90,15 @@ fun BspScreen(
         scrollable = false,
     ) {
         val stateBlock: @Composable () -> Unit = { BspStateIndicator(state) }
-        val bodyBlock: @Composable (Modifier) -> Unit = { modifier -> BspBody(state, onEditName = { nameOpen = true }, modifier = modifier) }
+        val bodyBlock: @Composable (Modifier) -> Unit = { modifier ->
+            BspBody(
+                state,
+                onEditName = { nameOpen = true },
+                onEditQuality = { qualityOpen = true },
+                onEditCodec = { codecOpen = true },
+                modifier = modifier,
+            )
+        }
         val actionsBlock: @Composable () -> Unit = {
             BdsmTextButton(
                 onClick = { detailsOpen = true },
@@ -133,6 +147,51 @@ fun BspScreen(
                 nameOpen = false
             },
             onDismiss = { nameOpen = false },
+        )
+    }
+
+    if (qualityOpen) {
+        val auto = stringResource(R.string.bsp_quality_auto)
+        val autoDesc = stringResource(R.string.bsp_quality_auto_desc)
+        val highDesc = stringResource(R.string.bsp_quality_high_desc)
+        val mbps = stringResource(R.string.bsp_quality_mbps)
+        ChoiceDialog(
+            title = stringResource(R.string.bsp_quality_title),
+            options = BspScreenLogic.bitrateOptions,
+            selected = state.maxBitrateMbps,
+            label = { if (it <= 0) auto else mbps.format(it) },
+            description = {
+                when {
+                    it <= 0 -> autoDesc
+                    it >= HIGH_BITRATE_MBPS -> highDesc
+                    else -> null
+                }
+            },
+            onSelect = {
+                viewModel.setMaxBitrate(it)
+                qualityOpen = false
+            },
+            onDismiss = { qualityOpen = false },
+        )
+    }
+
+    if (codecOpen) {
+        val hevc = stringResource(R.string.bsp_codec_hevc)
+        val h264 = stringResource(R.string.bsp_codec_h264)
+        val hevcDesc = stringResource(if (state.hevcSupported) R.string.bsp_codec_hevc_desc else R.string.bsp_codec_hevc_unsupported)
+        val h264Desc = stringResource(R.string.bsp_codec_h264_desc)
+        ChoiceDialog(
+            title = stringResource(R.string.bsp_codec_title),
+            options = BspScreenLogic.codecOptions,
+            selected = BspScreenLogic.effectiveCodec(state.videoCodec, state.hevcSupported),
+            label = { if (it == BSP_CODEC_HEVC) hevc else h264 },
+            description = { if (it == BSP_CODEC_HEVC) hevcDesc else h264Desc },
+            enabledOf = { it != BSP_CODEC_HEVC || state.hevcSupported },
+            onSelect = {
+                viewModel.setVideoCodec(it)
+                codecOpen = false
+            },
+            onDismiss = { codecOpen = false },
         )
     }
 
@@ -212,7 +271,13 @@ private fun BspStateIndicator(state: BspUiState) {
 
 /** Centro da tela: o nome da fonte, a nota do Monitor (sempre visível), as métricas ao vivo e os receptores. */
 @Composable
-private fun BspBody(state: BspUiState, onEditName: () -> Unit, modifier: Modifier = Modifier) {
+private fun BspBody(
+    state: BspUiState,
+    onEditName: () -> Unit,
+    onEditQuality: () -> Unit,
+    onEditCodec: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(BdsmTheme.spacing.lg),
@@ -224,6 +289,26 @@ private fun BspBody(state: BspUiState, onEditName: () -> Unit, modifier: Modifie
                 title = stringResource(R.string.bsp_name_title),
                 subtitle = state.announcedName,
                 onClick = onEditName,
+            )
+            SettingsItem(
+                icon = Icons.Filled.Speed,
+                title = stringResource(R.string.bsp_quality_title),
+                subtitle = if (state.maxBitrateMbps <= 0) {
+                    stringResource(R.string.bsp_quality_auto)
+                } else {
+                    stringResource(R.string.bsp_quality_mbps, state.maxBitrateMbps)
+                },
+                onClick = onEditQuality,
+            )
+            SettingsItem(
+                icon = Icons.Filled.Movie,
+                title = stringResource(R.string.bsp_codec_title),
+                subtitle = when {
+                    BspScreenLogic.codecFallsBack(state.videoCodec, state.hevcSupported) -> stringResource(R.string.bsp_codec_fallback)
+                    state.videoCodec == BSP_CODEC_HEVC -> stringResource(R.string.bsp_codec_hevc)
+                    else -> stringResource(R.string.bsp_codec_h264)
+                },
+                onClick = onEditCodec,
             )
         }
         MonitorNote()
@@ -241,6 +326,7 @@ private fun BspBody(state: BspUiState, onEditName: () -> Unit, modifier: Modifie
 private fun LiveMetrics(stats: BspStats) {
     BdsmGroupedList(label = stringResource(R.string.bsp_live_title)) {
         Column(modifier = Modifier.padding(horizontal = BdsmTheme.spacing.lg, vertical = BdsmTheme.spacing.xs)) {
+            if (stats.videoCodec.isNotEmpty()) DetailLine(label = stringResource(R.string.bsp_line_codec), value = stats.videoCodec)
             DetailLine(label = stringResource(R.string.bsp_line_video_bitrate), value = BspScreenLogic.formatKbps(stats.videoBitrateKbps))
             DetailLine(label = stringResource(R.string.bsp_line_nacks), value = stats.nacksReceived.toString())
             DetailLine(label = stringResource(R.string.bsp_line_fec), value = fecText(stats))
@@ -375,6 +461,7 @@ private fun BspDetailsSheet(
         DetailLine(label = stringResource(R.string.bsp_line_bitrate), value = BspScreenLogic.formatBitrate(stats.bitrateMbps))
         DetailLine(label = stringResource(R.string.bsp_line_fps), value = BspScreenLogic.formatFps(stats.fps))
         DetailLine(label = stringResource(R.string.bsp_line_loss), value = BspScreenLogic.formatLoss(stats.lossPercent))
+        DetailLine(label = stringResource(R.string.bsp_line_codec), value = stats.videoCodec.ifEmpty { "--" })
         DetailLine(label = stringResource(R.string.bsp_line_video_bitrate), value = BspScreenLogic.formatKbps(stats.videoBitrateKbps))
         DetailLine(label = stringResource(R.string.bsp_line_nacks), value = stats.nacksReceived.toString())
         DetailLine(label = stringResource(R.string.bsp_line_retransmitted), value = stats.packetsRetransmitted.toString())
@@ -407,3 +494,6 @@ private fun BspDetailsSheet(
         }
     }
 }
+
+/** A partir deste máximo (Mbps) o seletor avisa que precisa de Wi-Fi forte. */
+private const val HIGH_BITRATE_MBPS = 20

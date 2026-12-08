@@ -10,6 +10,10 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.bragastudio.mobile.core.domain.BSP_BITRATE_AUTO
+import com.bragastudio.mobile.core.domain.BSP_BITRATE_OPTIONS_MBPS
+import com.bragastudio.mobile.core.domain.BSP_CODEC_H264
+import com.bragastudio.mobile.core.domain.BSP_CODEC_HEVC
 import com.bragastudio.mobile.core.domain.BspSettings
 import com.bragastudio.mobile.core.domain.DeviceNaming
 import com.bragastudio.mobile.core.domain.DisplayName
@@ -73,7 +77,8 @@ class SettingsRepositoryImpl @Inject constructor(
         val BSP_NAME = stringPreferencesKey("bsp_name")
         val BSP_ALLOW_PLAIN = booleanPreferencesKey("bsp_allow_plain")
         val BSP_RESOLUTION = stringPreferencesKey("bsp_resolution")
-        val BSP_FPS = intPreferencesKey("bsp_fps")
+        val BSP_MAX_BITRATE = intPreferencesKey("bsp_max_bitrate_mbps")
+        val BSP_VIDEO_CODEC = stringPreferencesKey("bsp_video_codec")
     }
 
     // Fonte única dos flows: erro de E/S na leitura do DataStore vira "defaults" em vez de
@@ -120,8 +125,9 @@ class SettingsRepositoryImpl @Inject constructor(
             // Nome próprio do BSP; sem ele, o nome que o BSP já usava (o do NDI), para o OBS achar o celular.
             cameraName = DeviceNaming.bspSourceName(prefs[PreferencesKeys.BSP_NAME], prefs[PreferencesKeys.NDI_NAME], DeviceNaming.deviceName(context)),
             resolution = prefs[PreferencesKeys.BSP_RESOLUTION] ?: "FHD",
-            fps = prefs[PreferencesKeys.BSP_FPS] ?: 30,
             allowPlainMedia = prefs[PreferencesKeys.BSP_ALLOW_PLAIN] ?: false,
+            maxBitrateMbps = prefs[PreferencesKeys.BSP_MAX_BITRATE]?.takeIf { it == BSP_BITRATE_AUTO || it in BSP_BITRATE_OPTIONS_MBPS } ?: BSP_BITRATE_AUTO,
+            videoCodec = prefs[PreferencesKeys.BSP_VIDEO_CODEC]?.takeIf { it == BSP_CODEC_HEVC || it == BSP_CODEC_H264 } ?: BSP_CODEC_HEVC,
         )
     }.distinctUntilChanged()
 
@@ -280,7 +286,13 @@ class SettingsRepositoryImpl @Inject constructor(
         context.dataStore.edit { it[PreferencesKeys.BSP_RESOLUTION] = resolution }
     }
 
-    override suspend fun setBspFps(fps: Int) {
-        context.dataStore.edit { it[PreferencesKeys.BSP_FPS] = fps }
+    override suspend fun setBspMaxBitrate(mbps: Int) {
+        val value = if (mbps in BSP_BITRATE_OPTIONS_MBPS) mbps else BSP_BITRATE_AUTO
+        context.dataStore.edit { it[PreferencesKeys.BSP_MAX_BITRATE] = value }
+    }
+
+    override suspend fun setBspVideoCodec(codec: String) {
+        val value = if (codec == BSP_CODEC_H264) BSP_CODEC_H264 else BSP_CODEC_HEVC
+        context.dataStore.edit { it[PreferencesKeys.BSP_VIDEO_CODEC] = value }
     }
 }

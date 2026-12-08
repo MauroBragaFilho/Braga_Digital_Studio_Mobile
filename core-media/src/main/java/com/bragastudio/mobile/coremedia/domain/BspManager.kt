@@ -15,6 +15,7 @@ import com.bragastudio.mobile.coremedia.bsp.BspAdvert
 import com.bragastudio.mobile.coremedia.bsp.BspAudioParams
 import com.bragastudio.mobile.coremedia.bsp.BspAuthority
 import com.bragastudio.mobile.coremedia.bsp.BspBitrateController
+import com.bragastudio.mobile.coremedia.bsp.BspCodecSupport
 import com.bragastudio.mobile.coremedia.bsp.BspControlServer
 import com.bragastudio.mobile.coremedia.bsp.BspDiscovery
 import com.bragastudio.mobile.coremedia.bsp.BspFec
@@ -34,6 +35,7 @@ import com.bragastudio.mobile.coremedia.bsp.BspSessionProvider
 import com.bragastudio.mobile.coremedia.bsp.BspStreamParams
 import com.bragastudio.mobile.coremedia.bsp.BspStreamSealer
 import com.bragastudio.mobile.coremedia.bsp.BspTxt
+import com.bragastudio.mobile.coremedia.bsp.BspVideoCodec
 import com.bragastudio.mobile.coremedia.bsp.BspVideoParams
 import com.bragastudio.mobile.coremedia.bsp.H264RtpPacketizer
 import com.bragastudio.mobile.network.LinkServer
@@ -83,6 +85,8 @@ data class BspStats(
     val nacksCapped: Long = 0L,
     /** Sessões com o FEC ligado agora. */
     val fecSessions: Int = 0,
+    /** Codec e perfil do vídeo no ar, ex.: "H.265 (HEVC) · Main 4.1 CBR"; vazio parado. */
+    val videoCodec: String = "",
 )
 
 /**
@@ -118,10 +122,38 @@ class BspManager @Inject constructor(
         private const val REPORT_STALE_MS = 3_000L
         private const val REASON_MONITOR_CLOSED = "monitor_closed"
 
-        /** Bitrate de vídeo (bps) por área: 10 Mbps em 1080p (1), faixa 4 a 25 Mbps. */
-        internal fun bitrateBpsFor(width: Int, height: Int): Int {
-            val scaled = 10_000_000L * width * height / (1920L * 1080L)
-            return scaled.coerceIn(4_000_000L, 25_000_000L).toInt()
+        /** Teto absoluto do vídeo BSP (bps), também do seletor de qualidade. */
+        internal const val MAX_BITRATE_BPS = 25_000_000
+        private const val MIN_AUTO_BITRATE_BPS = 4_000_000L
+        private const val BASE_1080P30_BPS = 12_000_000.0
+
+        /** Dobrar o fps custa 1,5x o bitrate (quadros vizinhos se parecem mais: menos bits por quadro). */
+        private const val FPS_DOUBLING_FACTOR = 1.5
+
+        /**
+         * Bitrate automático (bps) pela área e pelo fps: 12 Mbps em 1080p30, 18 Mbps em 1080p60,
+         * ~10,5 Mbps em 1080p24; faixa de 4 a 25 Mbps.
+         */
+        internal fun bitrateBpsFor(width: Int, height: Int, fps: Int): Int {
+            val area = width.toDouble() * height / (1920.0 * 1080.0)
+            val fpsFactor = Math.pow(FPS_DOUBLING_FACTOR, log2(fps.coerceIn(1, 120) / 30.0))
+            val bps = (BASE_1080P30_BPS * area * fpsFactor).toLong()
+            return bps.coerceIn(MIN_AUTO_BITRATE_BPS, MAX_BITRATE_BPS.toLong()).toInt()
+        }
+
+        /** Teto do controlador: o máximo escolhido na tela (Mbps, até 25) ou, no automático (<= 0), [bitrateBpsFor]. */
+        internal fun ceilingBpsFor(width: Int, height: Int, fps: Int, maxBitrateMbps: Int): Int = if (maxBitrateMbps > 0) {
+            (maxBitrateMbps.toLong() * 1_000_000L).coerceAtMost(MAX_BITRATE_BPS.toLong()).toInt()
+        } else {
+            bitrateBpsFor(width, height, fps)
+        }
+
+        private fun log2(x: Double): Double = Math.log(x) / Math.log(2.0)
+
+        /** Nome do codec para a tela. */
+        internal fun codecLabel(codec: BspVideoCodec, profile: String): String {
+            val name = if (codec == BspVideoCodec.HEVC) "H.265 (HEVC)" else "H.264"
+            return if (profile.isBlank()) name else "$name · $profile"
         }
     }
 
@@ -149,6 +181,23 @@ class BspManager @Inject constructor(
 
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     override val errorEvents: SharedFlow<String> = _errorEvents
+
+    private val _restartRequests = MutableSharedFlow<String>(extraBufferCapacity = 1)
+
+    /**
+     * Pedidos de reinício da fonte (motivo no texto): um receptor só aceita H.264 e o fluxo é HEVC. O
+     * MediaGraph reinicia com [restartRequests] (a Surface do encoder muda).
+     */
+    val restartRequests: SharedFlow<String> = _restartRequests
+
+    /** O aparelho tem HEVC por hardware (1080p30)? Para a tela; o modo real é conferido no [start]. */
+    val hevcSupported: Boolean by lazy { BspCodecSupport.hevcAvailable(1920, 1080, 30) }
+
+    /**
+     * Fica true quando um receptor sem HEVC pediu H.264: as próximas partidas usam H.264 até
+     * [clearCodecFallback] (BSP desligado ou codec trocado na tela).
+     */
+    @Volatile private var h264Latched = false
 
     /** Metadados da fonte (lente, REC, orientação) fornecidos pelo MediaGraph; bateria/térmico saem daqui. */
     @Volatile var metaSource: BspMetaSource = BspMetaSource { BspMeta() }
@@ -179,6 +228,21 @@ class BspManager @Inject constructor(
     private var frameHeight = 0
     private var frameFps = 30
     private var bitrateKbps = 0
+
+    /** Codec no ar (pode ser H.264 com HEVC pedido: sem suporte, falha ou receptor sem HEVC). */
+    @Volatile private var videoCodec = BspVideoCodec.H264
+
+    /** Anuncia `vc=h264,hevc` no TXT (aparelho com HEVC para o modo atual). */
+    @Volatile private var advertiseHevc = false
+
+    /** fps com que o BSP está ativo (0 parado): o MediaGraph reinicia quando o fps da câmera muda. */
+    val activeFps: Int get() = if (_isBspActive.value) frameFps else 0
+
+    /** Codec PEDIDO na partida atual (não o efetivo): trocar o codec na tela reinicia a fonte. */
+    @Volatile var requestedCodec: BspVideoCodec = BspVideoCodec.HEVC
+        private set
+
+    @Volatile private var maxBitrateMbps = 0
 
     /** Controlador de bitrate adaptativo (seção 7); existe enquanto o BSP está ativo. */
     @Volatile private var bitrateController: BspBitrateController? = null
@@ -217,6 +281,8 @@ class BspManager @Inject constructor(
                 sps = p.sps,
                 pps = p.pps,
                 orientation = metaSource.current().orientation,
+                codec = p.videoCodec.wire,
+                vps = p.vps,
             )
             val audio = if (p.hasAudio) {
                 BspAudioParams(AacConfig.SAMPLE_RATE, AacConfig.CHANNELS, p.audioSsrc, 97, AacConfig.audioSpecificConfig()!!)
@@ -235,6 +301,13 @@ class BspManager @Inject constructor(
                 fecPt = BspFec.PAYLOAD_TYPE,
             )
             return BspStreamParams(video, audio, net, KEYFRAME_INTERVAL_MS)
+        }
+
+        override fun onReceiverNeedsH264() {
+            if (videoCodec != BspVideoCodec.HEVC || h264Latched) return
+            h264Latched = true
+            Log.w(TAG, "Receptor sem HEVC: a fonte BSP reinicia em H.264")
+            _restartRequests.tryEmit("receptor sem HEVC")
         }
     }
 
@@ -369,8 +442,10 @@ class BspManager @Inject constructor(
      * Sobe a fonte BSP: encoders e caminho de mídia, servidor de controle, retorno UDP e anúncio mDNS.
      * Devolve a Surface do encoder para o MediaGraph passar ao renderer, ou null em falha (já reportada,
      * recursos liberados). [sourceName] é o nome da fonte (`BspSettings.cameraName`, sem o prefixo "BDSM").
+     * [fps] é o da captura (24/30/60): vai ao encoder, ao pacing, ao WELCOME e ao TXT. [maxBitrateMbps]
+     * <= 0 = automático. [codec] é o preferido: HEVC só com encoder de hardware para o modo (senão H.264).
      */
-    fun start(sourceName: String, width: Int, height: Int, fps: Int): Surface? {
+    fun start(sourceName: String, width: Int, height: Int, fps: Int, maxBitrateMbps: Int = 0, codec: BspVideoCodec = BspVideoCodec.HEVC): Surface? {
         if (_isBspActive.value) {
             Log.w(TAG, "start() com o BSP já ativo; ignorando")
             return null
@@ -378,8 +453,12 @@ class BspManager @Inject constructor(
         this.sourceName = sourceName
         frameWidth = width
         frameHeight = height
-        frameFps = fps
-        val bitrateBps = bitrateBpsFor(width, height)
+        frameFps = fps.coerceIn(1, 120)
+        this.maxBitrateMbps = maxBitrateMbps
+        requestedCodec = codec
+        advertiseHevc = BspCodecSupport.hevcAvailable(width, height, frameFps)
+        val wanted = if (codec == BspVideoCodec.HEVC && advertiseHevc && !h264Latched) BspVideoCodec.HEVC else BspVideoCodec.H264
+        val bitrateBps = ceilingBpsFor(width, height, frameFps, maxBitrateMbps)
         bitrateKbps = bitrateBps / 1000
         // o configurado é o teto; o controlador começa nele e desce/sobe pelos REPORTs (seção 7)
         bitrateController = BspBitrateController(
@@ -392,7 +471,8 @@ class BspManager @Inject constructor(
         val p = BspMediaPipeline(errorSink = { reportError(it) })
         pipeline = p
         return try {
-            val surface = p.start(width, height, fps, bitrateBps)
+            val surface = p.start(wanted, width, height, frameFps, bitrateBps)
+            videoCodec = p.videoCodec
             applyThermal(thermalStatus())
 
             val srv = BspControlServer(authority, provider, sessionListener)
@@ -408,7 +488,7 @@ class BspManager @Inject constructor(
             startJobs(srv)
             _isBspActive.value = true
             linkTelemetry.setBsp(sourceName)
-            Log.i(TAG, "BSP iniciado: ${width}x$height@$fps, $bitrateKbps kbps, controle na porta $port")
+            Log.i(TAG, "BSP iniciado: ${codecLabel(videoCodec, p.videoProfile)} ${width}x$height@$frameFps, teto $bitrateKbps kbps, controle na porta $port")
             surface
         } catch (e: Exception) {
             reportError("Falha ao iniciar a transmissão BSP: ${e.message}", e)
@@ -448,6 +528,7 @@ class BspManager @Inject constructor(
             linkPort = LinkServer.PORT,
             live = live,
             hasAudio = pipeline?.hasAudio == true,
+            videoCodecs = if (advertiseHevc) listOf(BspVideoCodec.H264, BspVideoCodec.HEVC) else listOf(BspVideoCodec.H264),
         )
         discovery.advertise(BspAdvert(_announcedName.value, srv.port, txt))
     }
@@ -507,6 +588,7 @@ class BspManager @Inject constructor(
                     packetsRetransmitted = p.packetsRetransmitted,
                     nacksCapped = p.nacksCapped,
                     fecSessions = p.fecActiveSessions,
+                    videoCodec = codecLabel(p.videoCodec, p.videoProfile),
                 )
                 if (anyReady) sendSenderReport(srv, p, now)
             }
@@ -540,6 +622,24 @@ class BspManager @Inject constructor(
             Log.w(TAG, "Ao soltar o WifiLock: ${e.javaClass.simpleName}")
         }
         wifiLock = null
+    }
+
+    /**
+     * Troca o bitrate máximo com a fonte no ar (seletor de qualidade), sem reiniciar: vale para o
+     * controlador e o encoder na hora. [mbps] <= 0 = automático.
+     */
+    fun setMaxBitrate(mbps: Int) {
+        if (!_isBspActive.value || mbps == maxBitrateMbps) return
+        maxBitrateMbps = mbps
+        val ceiling = ceilingBpsFor(frameWidth, frameHeight, frameFps, mbps)
+        bitrateKbps = ceiling / 1000
+        if (bitrateController?.setConfiguredBps(ceiling) == true) applyBitrate()
+        Log.i(TAG, "Bitrate máximo do BSP: ${if (mbps > 0) "$mbps Mbps" else "automático"} (${ceiling / 1000} kbps)")
+    }
+
+    /** Volta a respeitar o codec preferido (o BSP foi desligado ou o codec mudou na tela). */
+    fun clearCodecFallback() {
+        h264Latched = false
     }
 
     /** Força um IDR (uso manual/diagnóstico); o limite de 500 ms por pedido se aplica. */
