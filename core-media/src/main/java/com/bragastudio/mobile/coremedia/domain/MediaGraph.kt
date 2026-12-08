@@ -1313,6 +1313,11 @@ class MediaGraph @Inject constructor(
             }
         }
 
+        startBspCollectors()
+    }
+
+    /** Coletores do BSP: separados do [startCollectors] para manter a complexidade dentro do limite do detekt. */
+    private fun startBspCollectors() {
         // ✅ Coleta BSP Settings (modo servidor descobrível, v2): ligar anuncia `_bsp._tcp` e abre o controle.
         // O nome anunciado é o da fonte BSP (BspSettings.cameraName, independente do NDI); mudou com o BSP
         // ligado: reinicia a fonte.
