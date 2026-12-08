@@ -1,6 +1,40 @@
 # BSP v2, Fase 3: BSP sem depender do NDI (2026-12-07)
 
-Objetivo: tirar toda dependência do BSP em relação ao NDI, sem remover o NDI (isso fica para a Fase 4). Referência: `CONTEXTO_BSP_E_NDI.md`, seções 5.1 ("Acoplamentos com o BSP a desfazer") e 5.2. Nada foi commitado.
+Objetivo: tirar toda dependência do BSP em relação ao NDI, sem remover o NDI (isso fica para a Fase 4). Referência: `CONTEXTO_BSP_E_NDI.md`, seções 5.1 ("Acoplamentos com o BSP a desfazer") e 5.2.
+
+## Release de teste (estado em 07/12, 20h25)
+
+| | BDSM (celular) | Braga Link (OBS) |
+|---|---|---|
+| Commit no `main` | `a07cfe5` (traz as Fases 1, 2 e 3) | `7f40015` |
+| Tag e Release | `v1.3.0`: APK, AAB e `mapping.txt` | `v1.2.0`: instalador, zip e PDB |
+| CI da Release | passou | passou; o `src/` da Fase 3 compilou no MSVC |
+| CI do `main` | **falhou num teste instável** (ver abaixo) | passou |
+
+- **Links:**
+  - https://github.com/MauroBragaFilho/Braga_Digital_Studio_Mobile/releases/tag/v1.3.0
+  - https://github.com/MauroBragaFilho/Braga_Link/releases/tag/v1.2.0
+- **APK local:** `APK\BragaDesignStudioMobile-v1.3.0-Release.apk`. Mesma chave de release, `versionCode 10300` e mesmo tamanho do APK do CI (19.396.922 bytes).
+- **OBS desta máquina:** Braga Link 1.2.0 instalado nas duas cópias do plugin (ProgramData e %APPDATA%). O log do OBS 33.0.3 mostrou:
+  - `plugin carregado (versao 1.2.0)`;
+  - fonte BSP registrada com FFmpeg;
+  - dock registrado;
+  - nenhum erro do plugin.
+  - O backup da 1.1.0 está em `%LOCALAPPDATA%\BDSM-Link-backup\1.1.0-2026-12-07`.
+- **CI do `main` do BDSM:** 340 testes, 1 falha, em `BspSenderTest.sealedPacketsAreDecryptableOnlyWithTheSessionKey`. A falha é do teste, não do app:
+  - o teste confere `sender.bytesSent` assim que o pacote chega ao receptor;
+  - a thread de envio só soma os bytes depois do `socket.send`;
+  - no runner do GitHub, a leitura ganhou a corrida.
+  - Aqui o mesmo teste passou nas duas rodadas (752 e 693 testes).
+  - **Corrigido no working tree, ainda sem commit:** esse teste e o `plainPacketsReachTheReceiverInOrderAndSpreadOverTime`, que tinha a mesma corrida, agora esperam o contador (até 4 s, com o `waitUntil` que os testes da Fase 2 já usavam) antes de conferir o valor exato.
+    - O `BspSenderTest` passou em 5 rodadas seguidas (11 de 11).
+    - O `core-media` inteiro passou com 368 testes e 0 falhas, e o ktlint está limpo.
+    - O código do app não mudou.
+- **Ainda não testado:** nada passou por aparelho ou pelo OBS com o celular. O que vale ver primeiro:
+  - o cartão do dock "Disponível" só com o BSP ligado;
+  - "Adicionar ao OBS" criando a fonte BSP;
+  - o tally acendendo nessa fonte;
+  - a largura do dock com três botões.
 
 ## BDSM (celular)
 
@@ -46,8 +80,7 @@ Objetivo: tirar toda dependência do BSP em relação ao NDI, sem remover o NDI 
 - **Braga Link:** núcleo com **197 testes (14 novos), 0 falhas e 0 warnings**, em g++ e em MSVC 19.44.
 
 ## Limites e pendências
-- **O `src/` do plugin (dock, grafo de cenas, gerenciador) não compila nesta máquina**: o primeiro compilador dele vai ser o CI.
-- Nada foi testado em aparelho nem no OBS.
+- **O `src/` do plugin (dock, grafo de cenas, gerenciador) não compila nesta máquina**: só o CI compila. Na `v1.2.0` ele compilou sem erro.
 - Com três botões, o cartão do dock fica cerca de 60 px mais largo no mínimo. Ainda não foi visto na tela.
 - **Para a Fase 4:**
   - Os dois botões do dock ainda gravam o mapeamento manual de tally. O do NDI grava sempre; o do BSP, se não houver um.
@@ -57,8 +90,9 @@ Objetivo: tirar toda dependência do BSP em relação ao NDI, sem remover o NDI 
   - Bug antigo: a mensagem "Adicionado" do NDI usa um texto sem `%1`/`%2`.
 - Continua do NDI, sem afetar o BSP: o `libbdsm-media.so` com o `NdiEngine`, o áudio do NDI condicionado ao "Mudo" e a telemetria de fps.
 
-## Para o commit
-- **Braga Link:** tudo o que está modificado é da Fase 3.
-- **BDSM:** o working tree ainda tem trabalho de outra sessão (LUT, banco v5, `core-network/sharing`), que não entra.
-  - Os arquivos da Fase 3 estão listados acima.
-  - Só o `MediaGraph.kt` mistura as duas sessões. Para colocar no stage só a parte do BSP, use o patch `fase3_mediagraph_so_bsp.patch` (pasta de notas da sessão) com `git apply --cached`.
+## Como foi commitado
+- **Braga Link:** tudo o que estava modificado era da Fase 3.
+- **BDSM:** o working tree tem trabalho de outra sessão (LUT, banco v5, `core-network/sharing`), que **não entrou** e continua sem commit.
+  - O `MediaGraph.kt` misturava as duas sessões. Só a parte do BSP entrou, via `git apply --cached`.
+  - O commit sozinho foi conferido num checkout limpo: 693 testes, 0 falhas, ktlint limpo.
+- Commits e tags foram feitos com o e-mail `noreply` do GitHub.

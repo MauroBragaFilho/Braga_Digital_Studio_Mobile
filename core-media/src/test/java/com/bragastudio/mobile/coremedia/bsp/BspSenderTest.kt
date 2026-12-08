@@ -72,6 +72,8 @@ class BspSenderTest {
         packets.forEachIndexed { i, p -> assertArrayEquals(p, received[i]) }
         // o espaçamento exato (1/3 do intervalo) é verificado em PacedPacketQueueTest; aqui só a entrega, com folga p/ máquina carregada
         assertTrue("entrega de um quadro de 10 pacotes: ${elapsedMs}ms", elapsedMs < 2000)
+        // a thread de envio soma os contadores depois do socket.send: o pacote pode chegar antes
+        waitUntil { sender.packetsSent >= 10L }
         assertEquals(10L, sender.packetsSent)
         assertEquals(1000L, sender.bytesSent)
     }
@@ -91,6 +93,7 @@ class BspSenderTest {
         val n = BspStreamOpener(keys.key, keys.nonceSalt, ssrc).open(datagram, datagram.size, out)
         assertEquals(packet.size, n)
         assertArrayEquals(packet, out.copyOf(n))
+        waitUntil { sender.bytesSent >= packet.size + 16L }
         assertEquals((packet.size + 16).toLong(), sender.bytesSent)
     }
 
