@@ -1,5 +1,7 @@
 # BDSM - Braga Digital Studio Mobile
 > Revisão final de 2026-10-03 contra o código real (estado vivo em `ANALISE_TECNICA_COMPLETA.md`; versão histórica em `ANALISE_TECNICA_INICIAL_2026-10-03.md`). Itens ainda não implementados estão marcados como **planejado**.
+>
+> **Atualização 2026-12-09:** câmeras digitais por USB (PTP), com os módulos `:camera-api`, `:camera-usb` e `:camera-driver-sony` (ver §3.7). Detalhes em `ARQUITETURA.md` §5, "Fonte de vídeo: câmera digital por USB (PTP)".
 
 ## Visão Técnica Geral, Arquitetura e Guia para Análise
 
@@ -70,9 +72,17 @@ graph TD
     CMedia --> CNetwork
     CMedia --> Core[":core"]
     CNetwork --> Core[":core"]
+
+    CMedia --> CamApi[":camera-api"]
+    CMedia --> CamUsb[":camera-usb"]
+    FPreview --> CamApi
+    CamUsb --> CamApi
+    App --> CamSony[":camera-driver-sony"]
+    CamSony --> CamApi
+    CamSony --> CamUsb
 ```
 
-> `common` e `core` não dependem de nenhum módulo do projeto. `core-network` e `core-capture` são `implementation` (não `api`), por isso `core-media`, `feature-preview` e `feature-settings` declaram `core-network` por conta própria (`LinkTelemetry`, tally, Link). `SonyCameraStatus` mora em `:core`.
+> `common` e `core` não dependem de nenhum módulo do projeto. `core-network` e `core-capture` são `implementation` (não `api`), por isso `core-media`, `feature-preview` e `feature-settings` declaram `core-network` por conta própria (`LinkTelemetry`, tally, Link). `SonyCameraStatus` mora em `:core`. `:camera-api` é Kotlin puro e `:core-media` o expõe como `api`. Os drivers de marca (`:camera-driver-*`) só o `:app` conhece, e eles entram por `@IntoSet`.
 
 ### Detalhamento dos Módulos:
 
@@ -101,8 +111,9 @@ graph TD
   - Controle manual absoluto da câmera do smartphone: ISO manual, Shutter Speed (tempo de exposição), Balanço de Branco (temperatura Kelvin), Foco manual e seleção de lentes (Ultra Wide, Wide, Telefoto, Macro).
 - **`UvcCaptureDevice.kt`:**
   - Gerenciamento de placas de captura HDMI USB / Webcams via protocolo USB Video Class e UVC nativo.
+- **Câmera digital por USB (PTP):** não fica aqui. O `ExternalCameraCaptureDevice` vive em `:core-media/external/`, sobre os módulos `:camera-*` (§3.7).
 - **`SonyRemoteCaptureDevice.kt`, `CameraDiscoveryEngine.kt`, `AudioCaptureService.kt`:**
-  - Fonte Sony por Wi-Fi (liveview; DESATIVADA por flag, `CaptureFeatureFlags.SONY_WIFI_ENABLED`; a câmera Sony entra por HDMI -> placa UVC), descoberta de câmeras internas/UVC e captura de áudio PCM que alimenta o `RecordManager` e o NDI.
+  - Fonte Sony por Wi-Fi (liveview; DESATIVADA por flag, `CaptureFeatureFlags.SONY_WIFI_ENABLED`; a câmera Sony entra por HDMI -> placa UVC ou direto por USB, na fonte "Câmera digital por USB"), descoberta de câmeras internas/UVC e captura de áudio PCM que alimenta o `RecordManager` e o NDI.
 
 ### 3.3 `:core-network` (BDSM Link & Sincronização)
 - **`LinkServer.kt`:**
@@ -136,6 +147,33 @@ graph TD
 - Gerenciamento de LUTs (importação `.cube`, preview, remoção).
 - Configurações de NDI (nome do stream, resolução, framerate).
 - Diagnósticos de sistema e parâmetros de captura.
+
+### 3.7 `:camera-api`, `:camera-usb` e `:camera-driver-sony` (Câmeras digitais por USB)
+- **`:camera-api` (Kotlin puro):** contratos neutros:
+  - drivers: `CameraDriverFactory` (com `match()` por nota), `CameraControlDriver`;
+  - live view: `LiveViewSource`, `LiveViewSink`, `LiveViewFrame` (com `ptsNs`);
+  - estado: `CameraIdentity`, `DriverState`, `Capability`;
+  - propriedades: `PropertyId`, `PropertyValue`, `PropertyState`;
+  - ações e eventos: `CameraAction`, `CameraEvent`.
+- **`:camera-usb`:** USB e PTP sem marca:
+  - `UsbPermissionBroker`, porteiro único da permissão (PendingIntent explícita, receptor não exportado);
+  - `UsbTransport`;
+  - `PtpSession` (sessão, DeviceInfo, storages, GetObject, propriedades, opcodes de fabricante, eventos);
+  - `MjpegSurfaceWriter` (JPEG → Surface do `GlesEngine`, com `inBitmap` reutilizado e o `ptsNs` preservado).
+- **`:camera-driver-sony`:** câmeras Sony no modo "PC Remote":
+  - handshake SDIO (`0x9201`/`0x9202`);
+  - propriedades pelo `0x9209`;
+  - live view pelo GetObject `0xFFFFC002`;
+  - ajustes, REC, foto, AF e foco manual por `0x9205`/`0x9207`.
+- **No `:core-media` (`external/`):**
+  - `ExternalCameraHub` escolhe o driver e mantém um ativo;
+  - `ExternalCameraCaptureDevice` é a fonte `EXTERNAL` do `MediaGraph`, com o fps efetivo medido e reconexão automática;
+  - `VideoSourceRegistry` diz que dispositivo atende cada fonte.
+- **No Monitor:**
+  - overlay de conexão;
+  - chip com modelo, bateria e cartão;
+  - painel com ISO, abertura, obturador, WB, EV, foco, REC, AF e diagnóstico.
+- **Estado:** com testes JVM, sem teste em hardware (primeiro teste: Sony ZV-E10). Novas marcas (Canon, Panasonic) entram como novos `:camera-driver-*` (**planejado**).
 
 ---
 

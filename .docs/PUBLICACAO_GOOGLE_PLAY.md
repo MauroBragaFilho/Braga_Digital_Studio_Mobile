@@ -38,6 +38,10 @@ Status: RASCUNHO (2026-10-04). Os textos abaixo são pontos de partida: **confir
 | WAKE_LOCK | Evitar suspensão da CPU durante gravação/transmissão. |
 | BLUETOOTH_CONNECT, MODIFY_AUDIO_SETTINGS | Usar microfone Bluetooth (SCO) quando o usuário escolher. |
 - Removidas do manifesto final: MANAGE/READ/WRITE_EXTERNAL_STORAGE (herdadas de bibliotecas). O app grava em pastas próprias e MediaStore.
+- **Câmera digital por USB (PTP), 2026-12-09:** a fonte não acrescenta permissão ao manifesto.
+  - O acesso USB é pedido em tempo de execução pelo diálogo do sistema (`UsbManager.requestPermission`). Câmeras PTP (classe 6) não exigem CAMERA.
+  - `android.hardware.usb.host` continua `required="false"`, então o app segue instalável em aparelhos sem USB host.
+  - O receptor da permissão é dinâmico e não exportado. Abaixo do Android 13 ele usa a permissão de assinatura `<applicationId>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`, que já vinha do AndroidX.
 - **Removidas com a fonte "Sony Wi-Fi" desativada (2026-10-07, `CaptureFeatureFlags.SONY_WIFI_ENABLED = false`)**: ACCESS_FINE_LOCATION e ACCESS_COARSE_LOCATION (maxSdk 32), NEARBY_WIFI_DEVICES, CHANGE_WIFI_STATE e CHANGE_NETWORK_STATE. Só a fonte Sony por Wi-Fi as usava (SSID da rede da câmera e `requestNetwork`); **não há mais permissão de localização nem justificativa de localização/Wi-Fi próximo para a Play**. Mantidas: INTERNET, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE e CHANGE_WIFI_MULTICAST_STATE (NDI, BDSM Link, nome/IP da rede). A câmera Sony entra como fonte de vídeo por HDMI -> placa de captura USB (UVC), sem permissão adicional (acesso USB é pedido pelo Android por dispositivo). Como religar: ver `ARQUITETURA.md`, "Fontes de vídeo".
 - **Declaração de serviços em primeiro plano** (Play Console): tipos `camera`, `microphone` e `dataSync`. Prepare, para cada um, a descrição de uso e, se pedido, um vídeo curto mostrando o fluxo (gravar com a tela apagada; servidor Link ativo com notificação visível). Observação técnica: `dataSync` tem limite de tempo no Android 15; avaliar tipo mais adequado antes do envio.
 - `targetSdk` atual = 35. O Play costuma exigir o nível mais recente para novos envios (hoje 36) [CONFIRMAR]. Subir para 36 muda comportamentos (ex.: bordas, back preditivo) e exige teste completo no aparelho; não foi feito.
@@ -49,7 +53,7 @@ Status: RASCUNHO (2026-10-04). Os textos abaixo são pontos de partida: **confir
 - **Descrição completa (≤4000):**
   Transforme o celular em um monitor e câmera de produção.
 
-  O Braga Digital Studio Mobile (BDSM) usa a câmera do celular ou câmeras HDMI via placa de captura USB (UVC) como monitor de produção, com ferramentas de exposição e foco, gravação local e transmissão pela sua rede.
+  O Braga Digital Studio Mobile (BDSM) usa a câmera do celular, câmeras HDMI via placa de captura USB (UVC) ou câmeras digitais ligadas direto por USB (Sony no modo PC Remote; testar antes de anunciar) como monitor de produção, com ferramentas de exposição e foco, gravação local e transmissão pela sua rede.
 
   Principais recursos
   • Monitor com ferramentas profissionais: zebra, foco com destaque (peaking), cores falsas, scopes e grade.

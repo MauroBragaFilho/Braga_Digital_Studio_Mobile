@@ -1,14 +1,16 @@
 # BDSM — Braga Digital Studio Mobile · Arquitetura do App Android
 
 > Revisão final de 2026-10-03 contra o código real (estado vivo e status de todos os achados em `ANALISE_TECNICA_COMPLETA.md`; a versão histórica está em `ANALISE_TECNICA_INICIAL_2026-10-03.md`). Documento originalmente gerado a partir de análise read-only de todo o código-fonte Kotlin (todos os módulos), código nativo C++, arquivos de build, catálogo de versões e pipeline de CI.
+>
+> **Atualização 2026-12-09:** câmeras digitais por USB (PTP). Entraram os módulos `camera-api`, `camera-usb` e `camera-driver-sony`, a fonte `EXTERNAL` e o painel da câmera no Monitor (commit `a5433c4`). Ver §3 e §5, "Fonte de vídeo: câmera digital por USB (PTP)".
 
 ## 1. Visão geral
 
-Aplicativo Android de **monitor profissional para produção audiovisual**: transforma o smartphone em um monitor externo de baixa latência para câmeras (via HDMI‑USB/UVC e câmera interna; a fonte Wi‑Fi Sony está desativada por flag, ver §5 "Fontes de vídeo"), com renderização OpenGL ES nativa, ferramentas de exposição/foco (Focus Peaking, False Color, Zebra, Scopes), 3D LUTs (`.cube`), áudio desacoplado, **gravação local** (H.264/HEVC + AAC via MediaCodec + MediaMuxer, em MP4) e **transmissão NDI em tempo real** via SDK nativo da NewTek.
+Aplicativo Android de **monitor profissional para produção audiovisual**: transforma o smartphone em um monitor externo de baixa latência para câmeras (via HDMI‑USB/UVC, câmera interna e câmera digital ligada direto por USB/PTP, hoje Sony; a fonte Wi‑Fi Sony está desativada por flag, ver §5 "Fontes de vídeo"), com renderização OpenGL ES nativa, ferramentas de exposição/foco (Focus Peaking, False Color, Zebra, Scopes), 3D LUTs (`.cube`), áudio desacoplado, **gravação local** (H.264/HEVC + AAC via MediaCodec + MediaMuxer, em MP4) e **transmissão NDI em tempo real** via SDK nativo da NewTek.
 
 Pilares de arquitetura:
 
-- **Multi-módulo Gradle** (9 módulos) com separação `core*` / feature.
+- **Multi-módulo Gradle** (12 módulos) com separação `core*` / `camera-*` / feature.
 - **UI 100% Jetpack Compose + Material 3**, single-activity com NavHost (`Navigation Compose`).
 - **DI com Hilt 2.58** em todos os módulos.
 - **Núcleo de mídia nativo C++/JNI** (`GlesEngine` + `NdiEngine`, C++17, GLES3/EGL).
@@ -48,22 +50,28 @@ Nativo: C++17, NDK **27.0.12077973** (fixado em `core-media/build.gradle.kts`; o
 | `common` | `com.bragastudio.mobile.common` | Tema (Color/Theme) e `SettingsComponents` (sem rotas nem modelos de domínio; as rotas são strings no `:app`) | — (apenas AndroidX/Compose) |
 | `core` | `com.bragastudio.mobile.core` | Entities `Recording`/`Lut`, DAOs Room, repositórios, settings (DataStore), `HardwareMonitorService`, módulos DI | — (apenas AndroidX) |
 | `core-capture` | `com.bragastudio.mobile.corecapture` | `CameraDiscoveryEngine`, dispositivos de captura (`Camera2Device`, `UvcCaptureDevice`, `SonyRemoteCaptureDevice` [desativado por flag]), `AudioCaptureService`, `RecordingRepositoryImpl`. Não contém motor de gravação: a pasta `recording/` está vazia | `core`, `core-network`, UVCAndroid |
-| `core-media` | `com.bragastudio.mobile.coremedia` | `GlesEngine` e `NdiEngine` (C++), `NativeRenderer`, `NdiManager`, `BspManager` e `bsp/` (BSP v2: fonte descobrível com H.264/AAC sobre RTP/UDP e AES-GCM; ver "BSP v2"), `AudioManagerService`, `MediaGraph`, **`RecordManager` (gravação)**, `LutParser`/`LutRepositoryImpl` (`LutManager` é código morto) | `core-capture`, `core`, `core-network`, Room, SQLite, documentfile |
+| `core-media` | `com.bragastudio.mobile.coremedia` | `GlesEngine` e `NdiEngine` (C++), `NativeRenderer`, `NdiManager`, `BspManager` e `bsp/` (BSP v2: fonte descobrível com H.264/AAC sobre RTP/UDP e AES-GCM; ver "BSP v2"), `AudioManagerService`, `MediaGraph`, **`RecordManager` (gravação)**, `LutParser`/`LutRepositoryImpl` (`LutManager` é código morto), `external/` (câmera digital por USB: `ExternalCameraHub`, `ExternalCameraCaptureDevice`, `VideoSourceRegistry`) | `core-capture`, `core`, `core-network`, `camera-api` (api), `camera-usb`, Room, SQLite, documentfile |
 | `core-network` | `com.bragastudio.mobile.network` | `LinkServer` (Ktor/Netty), `service/LinkServerService` (foreground service), `auth/LinkAuthManager` (pareamento), `LinkState`/`LinkTelemetry` (telemetria e tally), `DiscoveryService` (NSD), `sharing/` (LUTs, mídia, device info) e `sony/` (Camera Remote API e liveview) | `core` |
 | `feature-home` | `com.bragastudio.mobile.featurehome` | Splash e Home (a galeria Room deste módulo foi removida; a galeria ativa está em `feature-settings`) | `common`, `core`, Coil, documentfile |
-| `feature-preview` | `com.bragastudio.mobile.featurepreview` | `PreviewScreen`, `PreviewViewModel`, HUD dividido em arquivos `Hud*.kt` (ver §4), painel Sony (oculto com a fonte Sony Wi-Fi desativada) | `core-media`, `core-capture`, `core-network`, `common`, `core` |
+| `feature-preview` | `com.bragastudio.mobile.featurepreview` | `PreviewScreen`, `PreviewViewModel`, HUD dividido em arquivos `Hud*.kt` (ver §4), painel Sony (oculto com a fonte Sony Wi-Fi desativada), chip/painel/overlay da câmera digital USB (`ExternalCamera*.kt`) | `core-media`, `core-capture`, `core-network`, `camera-api`, `common`, `core` |
 | `feature-settings` | `com.bragastudio.mobile.featuresettings` | Ajustes, LUTs, setup NDI, diagnósticos, galeria de gravações (lote) | `common`, `core`, `core-media`, `core-capture`, `core-network`, documentfile |
+| `camera-api` | `com.bragastudio.mobile.camera.api` | Kotlin puro (JVM): contratos neutros das câmeras externas. `CameraDriverFactory`/`CameraDriverLoader`, `CameraControlDriver`, `LiveViewSource`/`LiveViewSink`/`LiveViewFrame` (com `ptsNs`), `CameraIdentity`, `DriverState`, `Capability`, `PropertyId`/`PropertyValue`/`PropertyState`, `CameraAction`, `CameraEvent`, `UsbDeviceInfo`/`UsbPipe` | coroutines-core |
+| `camera-usb` | `com.bragastudio.mobile.camera.usb` | USB host sem marca: `UsbPermissionBroker` (porteiro único da permissão), `UsbTransport` (bulk IN/OUT, interrupt IN), `UsbCameraHost` (attach/detach), pilha PTP genérica (`ptp/`), `MjpegSurfaceWriter` e `JpegFrames` (`mjpeg/`). Sem AndroidX | `camera-api` (api), coroutines |
+| `camera-driver-sony` | `com.bragastudio.mobile.camera.driver.sony` | Driver Sony por USB (PTP + extensões SDIO): `SonyPtpDriverFactory`, `SonyPtpDriver`, `SonySdio`, `SonyProperties`. Entra no app por `@IntoSet` (`app/.../camera/CameraDriversModule.kt`) | `camera-api`, `camera-usb` |
 
 ```
-app
+app ─────────────────→ (todos; camera-driver-sony só no app, via @IntoSet)
 ├── common
 ├── core
 ├── core-capture ─────→ core, core-network
-├── core-media ───────→ core-capture, core, core-network
+├── core-media ───────→ core-capture, core, core-network, camera-api (api), camera-usb
 ├── core-network ─────→ core
 ├── feature-home ─────→ common, core
-├── feature-preview ──→ core-media, core-capture, core-network, common, core
-└── feature-settings ─→ common, core, core-media, core-capture, core-network
+├── feature-preview ──→ core-media, core-capture, core-network, camera-api, common, core
+├── feature-settings ─→ common, core, core-media, core-capture, core-network
+├── camera-api          (Kotlin puro)
+├── camera-usb ───────→ camera-api (api)
+└── camera-driver-sony → camera-api, camera-usb
 ```
 
 > **Nota**: `core-network`/`core-capture` usam `implementation` (não `api`), logo não expõem dependências transitivamente — por isso `core-media` e `feature-preview` declaram `core-network` explicitamente (há comentários no Gradle, p.ex. `MediaGraph`/`PreviewHud` referenciam `SonyCameraStatus`).
@@ -98,6 +106,7 @@ Câmera interna (Camera2)
         │
 Câmera HDMI‑USB (UVC / UVCAndroid) ──┐
         │                            ├──► frame source (YUV/buffers)
+Câmera digital USB (PTP, JPEG) ──────┤        │
 [Sony Wi‑Fi: DESATIVADA por flag] ───┘        │
                                               ▼
                           GlesEngine (C++/GLES3 + shaders)
@@ -114,7 +123,7 @@ Câmera HDMI‑USB (UVC / UVCAndroid) ──┐
                                    transmissão NDI em rede        MediaMuxer → .mp4
 ```
 
-- **Frame source** (`core-capture`): `CameraDiscoveryEngine` (interna/UVC), `Camera2Device`, `UvcCaptureDevice` e `SonyRemoteCaptureDevice` (cliente/parser Sony em `core-network/sony/`, desativado por flag); estados/categorias em `domain/`.
+- **Frame source** (`core-capture`): `CameraDiscoveryEngine` (interna/UVC), `Camera2Device`, `UvcCaptureDevice` e `SonyRemoteCaptureDevice` (cliente/parser Sony em `core-network/sony/`, desativado por flag); estados/categorias em `domain/`. A câmera digital por USB é o `ExternalCameraCaptureDevice` (`core-media/external/`); o `VideoSourceRegistry` diz qual `CaptureDevice` atende cada fonte salva.
 - **Render nativo** (`core-media`): `GlesEngine.cpp` renderiza em OpenGL ES 3.0, um passe por saída; os shaders são strings dentro do `GlesEngine.cpp` (`cpp/shaders/` está vazio). Os scopes são reduzidos na GPU para 256x144 e contados em laços de CPU na thread GL. Não há de-squeeze anamórfico nem safe areas.
 - **Gravação** (`core-media/domain/RecordManager.kt`): MediaCodec + `MediaMuxer`, só MP4, bitrates 25/50/100 Mbps; grava em `getExternalFilesDir` e copia ao destino SAF (`documentfile`) no fim. O áudio vem do `AudioCaptureService` (core-capture). Não existem `RecordingEngine`, `H264Encoder`, `AacEncoder`, `MediaMuxerWrapper` nem `AudioController`.
 - **Concorrência**: render, NDI e gravação consomem os mesmos frames com sincronização por fila/worker dedicado, sem comprometer a latência de monitoração.
@@ -148,6 +157,44 @@ Câmera HDMI‑USB (UVC / UVCAndroid) ──┐
 - **Mensagens (Monitor, texto apenas)**: `UsbSourceMessages` troca o texto do overlay "Aguardando USB..." (sem dispositivo / pedindo permissão / desconectada) e dos três textos do overlay de erro quando a fonte é USB (permissão negada x falha ao abrir/formato); fonte Camera mantém os textos antigos. Estados vêm de `UvcCaptureDevice.status` -> `MediaGraph.usbStatus` -> `PreviewViewModel.usbStatus`.
 - **Áudio da placa**: o app lista as entradas de áudio do sistema (`AudioManagerService`: microfone interno, USB, USB headset, Bluetooth SCO, headset P2). Se a placa expõe um microfone/entrada de áudio USB (UAC), ele aparece como "Microfone USB" em Ajustes > Áudio e no overflow do Monitor, mas o padrão continua sendo o microfone interno: o usuário precisa escolher a entrada USB (não há troca automática ao plugar, de propósito; a escolha não é persistida e volta ao interno se o dispositivo sair). O `AudioRecord` usa a fonte `MIC` com dispositivo externo e registra no log se o Android roteou para outro mic.
 - **NÃO verificado em hardware** (sem placa de captura/a6000 disponível): enumeração real de modos da placa e fps, `startPreview` com MJPEG 1080p30, hot-plug/permissão USB num aparelho real, desconexão durante REC, áudio USB da placa, latência, e se a placa específica é UVC "de verdade".
+
+### Fonte de vídeo: câmera digital por USB (PTP)
+
+**Estado (2026-12-09, commit `a5433c4`)**: a fonte "Câmera digital por USB (PTP)" (valor salvo `EXTERNAL`) liga uma câmera direto ao celular por USB, sem placa de captura. Ela traz o live view para o Monitor e os controles da câmera para um painel. O único driver hoje é o da Sony (modo "PC Remote"). **Nada foi testado em hardware ainda** (primeiro teste: Sony ZV-E10).
+
+- **Camadas** (Seção 4 da `AUDITORIA_BDSM.md`): `camera-api` (contratos neutros) ← `camera-usb` (USB e PTP sem marca) ← `camera-driver-<marca>`. `:core-media` e `:app` não conhecem marca: os drivers entram por `@IntoSet` em `Set<CameraDriverFactory>` (`@Multibinds` no `ExternalCameraModule`). Também há um `Set<CameraDriverLoader>` neutro, vazio hoje, para fábricas carregadas em tempo de execução. A fábrica com a maior nota em `match()` vence.
+- **Fluxo**: `UsbCameraHost` (attach/detach) → `ExternalCameraHub` (escolhe o driver, pede a permissão pelo `UsbPermissionBroker`, abre o `UsbPipe` e mantém UM driver ativo; solta o driver na perda ou no detach) → `ExternalCameraCaptureDevice` (adaptador `CaptureDevice`).
+  - O adaptador liga o `LiveViewSource` do driver ao `MjpegSurfaceWriter`, que decodifica o JPEG com `inBitmap` reutilizado e desenha em fit-center na Surface de entrada do `GlesEngine`.
+  - O `effectiveFps` vem dos quadros realmente desenhados (`FrameRateMeter` + `LiveFpsEstimator`, que encaixa no fps configurado com tolerância de ±2 e histerese).
+  - Se a câmera se perde, o estado vira ERROR (o grafo encerra um REC em andamento) e o adaptador reconecta sozinho quando ela volta.
+- **Surface de entrada**: um produtor de canvas (CPU) fica preso à Surface mesmo depois de parar. Por isso `CaptureDevice.holdsInputSurfaceAfterStop` existe e o `MediaGraph.switchCaptureSourceLocked` chama `NativeRenderer.resetCameraSurface()` ao sair ou ao entrar numa fonte assim. A entrada é limitada a 1920 de largura (`ExternalSourceSize`).
+- **Permissão USB**: PendingIntent explícita (`setPackage` + `FLAG_MUTABLE` no S+), receptor `RECEIVER_NOT_EXPORTED` (API 33+; abaixo, a permissão `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` do app). O resultado vale pelo `UsbManager.hasPermission`. Classe 6 (PTP) não exige a permissão CAMERA. Nenhuma permissão nova no manifesto (o `android.hardware.usb.host` já era opcional).
+- **PTP** (`camera-usb/ptp/`):
+  - O `PtpSession` faz OpenSession/CloseSession, GetDeviceInfo, GetStorageIDs/GetStorageInfo, GetObject, Get/SetDevicePropValue, opcodes de fabricante e eventos pelo interrupt IN.
+  - Transferência: contêiner de 12 bytes little-endian, transações sob trava justa, leitura em blocos do `maxTransferSize`, ZLP quando a escrita é múltipla do `maxPacket`, e descarte de contêineres de transação antiga.
+  - `PtpIoException` marca a sessão como quebrada; resposta não-OK não marca.
+- **Driver Sony** (`camera-driver-sony`):
+  - handshake SDIO: OpenSession → GetDeviceInfo → `0x9201` (1, 2) → `0x9202` (versão 0x12C, com queda para 0xC8) → `0x9201` (3) → espera o `0x9209` responder;
+  - propriedades pelo `0x9209`, com o parser testando os dois layouts conhecidos;
+  - live view por GetObject `0xFFFFC002`, com cabeçalho offset/tamanho ou varredura SOI/EOI e dedup por CRC32;
+  - ajustes por `0x9205` (valor absoluto) ou por passo `0x9207`; REC, foto (S1/S2), AF e foco manual por `0x9207`;
+  - cartão por GetStorageInfo.
+  - A conexão falha com uma mensagem que cita o modo "PC Remote".
+- **Flag e seletores**: `CaptureFeatureFlags.EXTERNAL_USB_ENABLED` (`VideoSources.kt`, hoje `true`). `VideoSources.available/normalize/isSelectable/next` e `VideoSourceOption.available/fromPersisted` recebem `externalEnabled`; ordem das fontes: Camera, USB, EXTERNAL, SONY. `CameraStatusLogic.source` mapeia para `CameraSource.EXTERNAL` (pronto).
+- **UI**:
+  - O seletor de fonte mostra rótulos legíveis (`VideoSourceLabels`: "Câmera do celular", "Câmera USB (UVC)", "Câmera digital USB", "Sony (Wi-Fi)"). Ajustes > Câmera explica a fonte (`settings_source_external_hint`).
+  - No Monitor:
+    - overlay de conexão (`ExternalCameraMessages.overlay`: procurando, conectando, abrindo o live view, falha com motivo e dica do PC Remote, e "Tentar novamente");
+    - chip abaixo da faixa com modelo, bateria e cartão;
+    - painel (`ExternalCameraPanel`) com ISO, abertura, obturador, WB, temperatura, EV e modo de foco (−/+), REC, AF, Foto, foco Perto/Longe e a lista de diagnóstico das propriedades cruas.
+  - Os `ExposureTiles` ficam ocultos nessa fonte.
+- **Testes (JVM, sem hardware)**: `PtpSessionTest` (`FakePtpDevice`), `JpegFramesTest`, `SonySdioTest`, `SonyPtpDriverTest` (`FakeZvE10`), `ExternalCameraTest` (estimador, registro, hub, adaptador), `ExternalCameraMessagesTest`, `CameraApiTest`.
+- **NÃO verificado em hardware**:
+  - os códigos Sony vindos do libgphoto2 (layout do `0x9209`, bateria `0xD218`, valores do modo de foco, REC 2/1);
+  - o cartão no modo PC Remote;
+  - o fps real do live view;
+  - hot-plug e permissão num aparelho;
+  - perda da câmera durante REC.
 
 ### Ciclo de vida de câmera e microfone
 
@@ -267,13 +314,13 @@ Relógio: vídeo e áudio usam o mesmo eixo de captura (`System.nanoTime`; `PtsD
 
 - Versionamento no `app/build.gradle.kts`: `baseVersionName` + `semanticVersionCode` (`major*10000 + minor*100 + patch`; 1.0.0 = 10000); `-PforceReleaseVersion` sobrescreve o nome; debug com sufixo `- Versão de Desenvolvimento`.
 - **Assinatura de release**: keystore por `local.properties` (`storeFile`, ...) ou por env (`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`). Em tag (`GITHUB_REF_TYPE=tag`) ou com `-PrequireReleaseSigning=true`, `assemble/package/bundleRelease` falham sem keystore (gate em `taskGraph.whenReady`); localmente, sem keystore, o release cai na chave de debug (só para teste).
-- **R8**: `isMinifyEnabled` e `isShrinkResources` só no `:app` (release); regras em `app/proguard-rules.pro` e nos `consumer-rules.pro` de `core-network` (Netty/Ktor/serialization), `core-media` (JNI) e `core-capture` (UVC). O `mapping.txt` é arquivado como artefato no CI.
+- **R8**: `isMinifyEnabled` e `isShrinkResources` só no `:app` (release); regras em `app/proguard-rules.pro` e nos `consumer-rules.pro` de `core-network` (Netty/Ktor/serialization), `core-media` (JNI) e `core-capture` (UVC); os de `camera-usb` e `camera-driver-sony` estão vazios (sem reflexão nem JNI). O `mapping.txt` é arquivado como artefato no CI.
 - **Testes**: todos os módulos têm JUnit, MockK, Turbine, coroutines-test e org.json em `testImplementation`, e `unitTests.isReturnDefaultValues = true`.
 - **CI** (`.github/workflows/release.yml`, GitHub Actions):
   - `ci.yml` (push em `main`, PR, manual): validação do wrapper → JDK 17 → `./gradlew assembleDebug lintDebug testDebugUnitTest -Pbdsm.abis=arm64-v8a` → upload de relatórios de lint e testes.
   - `release.yml` (tag `v*` e `workflow_dispatch`): em tag, exige os 4 secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) e tag no padrão `vMAJOR.MINOR.PATCH`; decodifica o keystore para `$RUNNER_TEMP` (exporta `KEYSTORE_FILE`) → `assembleRelease` → artefatos do APK e do `mapping.txt` → Release no GitHub (só em tag).
   - O `gradle-wrapper.jar` precisa estar versionado (o `.gitignore` tem a exceção `!gradle/wrapper/gradle-wrapper.jar`); ambos os workflows validam o wrapper.
-- Config compartilhada: versões no `libs.versions.toml`; `settings.gradle.kts` com `FAIL_ON_PROJECT_REPOS`, os 9 módulos e `includeBuild("build-logic")`. O `build-logic` fornece os convention plugins `bdsm.android.library` (SDK 36/26, JVM 17, consumer rules), `bdsm.android.compose`, `bdsm.android.hilt` e `bdsm.android.test`; os `build.gradle.kts` dos módulos só têm namespace e dependências próprias. `gradle.properties`: heap de 4 GB, `parallel`, `caching` e `configuration-cache` ligados (`problems=warn`); Jetifier ligado até verificar o UVCAndroid. Análise estática: `./gradlew detekt ktlintCheck` (no `ci.yml`); baselines em `config/detekt/baseline-*.xml` e `<módulo>/ktlint-baseline.xml`. **Estado em 2026-10-03: o `ktlintCheck` falha em `:core` e `:core-media` (formatação de código do nome NDI posterior ao baseline).** Baseline Profile em `app/src/main/baseline-prof.txt` (escrito à mão; Macrobenchmark pendente).
+- Config compartilhada: versões no `libs.versions.toml`; `settings.gradle.kts` com `FAIL_ON_PROJECT_REPOS`, os 12 módulos e `includeBuild("build-logic")`. O `build-logic` fornece os convention plugins `bdsm.android.library` (SDK 36/26, JVM 17, consumer rules), `bdsm.android.compose`, `bdsm.android.hilt` e `bdsm.android.test`; os `build.gradle.kts` dos módulos só têm namespace e dependências próprias. `gradle.properties`: heap de 4 GB, `parallel`, `caching` e `configuration-cache` ligados (`problems=warn`); Jetifier ligado até verificar o UVCAndroid. Análise estática: `./gradlew detekt ktlintCheck` (no `ci.yml`); baselines em `config/detekt/baseline-*.xml` e `<módulo>/ktlint-baseline.xml`. **Estado em 2026-10-03: o `ktlintCheck` falha em `:core` e `:core-media` (formatação de código do nome NDI posterior ao baseline).** Baseline Profile em `app/src/main/baseline-prof.txt` (escrito à mão; Macrobenchmark pendente).
 
 ## 8.1 Temas e design tokens (`common/ui/theme`)
 
