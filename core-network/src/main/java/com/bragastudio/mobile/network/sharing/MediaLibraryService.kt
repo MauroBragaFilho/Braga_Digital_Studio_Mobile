@@ -1,6 +1,7 @@
 package com.bragastudio.mobile.network.sharing
 
 import com.bragastudio.mobile.core.database.RecordingEntity
+import com.bragastudio.mobile.core.recording.RecordingFormat
 import com.bragastudio.mobile.core.repository.RecordingRepository
 import java.io.File
 import java.text.SimpleDateFormat
@@ -23,6 +24,29 @@ data class MediaItemDto(
     val fps: Double,
     val codec: String,
     val createdAt: String,
+    /**
+     * LUT que estava ligada no monitor no início do take (R4; só metadado, o arquivo nunca leva a
+     * LUT). null = gravado sem LUT, ou gravação anterior ao registro de LUT.
+     */
+    val lut: RecordingLutDto? = null,
+)
+
+/**
+ * LUT de uma gravação, como o celular registrou no início do take.
+ *
+ * @property relativePath caminho em `GET /api/luts` (baixar com `GET /api/luts/{relativePath}`);
+ *   "" se a LUT não pode ser baixada pelo Link (embutida no app).
+ * @property name nome de exibição da LUT no celular.
+ * @property hash SHA-256 (hex minúsculo) do .cube no início do take, comparável ao `hash` de
+ *   `GET /api/luts`; "" se ainda não estava calculado (mesma convenção de [LutItemDto.hash]).
+ * @property intensity intensidade no monitor, 0..1.
+ */
+@Serializable
+data class RecordingLutDto(
+    val relativePath: String,
+    val name: String,
+    val hash: String,
+    val intensity: Float,
 )
 
 @Singleton
@@ -44,14 +68,33 @@ class MediaLibraryService @Inject constructor(
         private val IN_FLIGHT_STATUS = setOf("IN_PROGRESS", "COPYING")
 
         internal fun isServable(entity: RecordingEntity): Boolean = entity.status in SERVABLE_STATUS
+
+        /** Quadro anunciado quando a resolução salva não é reconhecida (comportamento anterior). */
+        private const val FALLBACK_WIDTH = 1920
+        private const val FALLBACK_HEIGHT = 1080
+
+        /**
+         * LUT registrada no take (colunas `lut*` do Room v5), ou null se não há registro. O nome
+         * só falta quando nenhuma LUT foi registrada (desligada no monitor ou take anterior à v5).
+         */
+        internal fun lutOf(entity: RecordingEntity): RecordingLutDto? {
+            val name = entity.lutName ?: return null
+            val intensity = entity.lutIntensity?.takeIf { !it.isNaN() }?.coerceIn(0f, 1f) ?: 1f
+            return RecordingLutDto(
+                relativePath = entity.lutRelativePath.orEmpty(),
+                name = name,
+                hash = entity.lutSha256.orEmpty(),
+                intensity = intensity,
+            )
+        }
     }
 
     suspend fun getMediaList(): List<MediaItemDto> {
         val recordings = recordingRepository.getAllRecordings().first().filter { isServable(it) }
         return recordings.map { entity ->
-            val dimensions = entity.resolution.split("x", "X")
-            val width = dimensions.getOrNull(0)?.trim()?.toIntOrNull() ?: 1920
-            val height = dimensions.getOrNull(1)?.trim()?.toIntOrNull() ?: 1080
+            // "1080p"/"4K" (o que o RecordManager grava) ou "LxA" (registros antigos/importados).
+            val (width, height) = RecordingFormat.sizeFromResolution(entity.resolution)
+                ?: (FALLBACK_WIDTH to FALLBACK_HEIGHT)
             val durationSec = entity.durationMs / 1000.0
             val dateString = synchronized(isoDateFormat) {
                 isoDateFormat.format(Date(entity.createdAt))
@@ -67,6 +110,7 @@ class MediaLibraryService @Inject constructor(
                 fps = entity.frameRate.toDouble(),
                 codec = entity.codec.lowercase(Locale.ROOT),
                 createdAt = dateString,
+                lut = lutOf(entity),
             )
         }
     }

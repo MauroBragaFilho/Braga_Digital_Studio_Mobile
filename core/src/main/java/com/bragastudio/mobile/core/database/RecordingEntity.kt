@@ -45,4 +45,19 @@ data class RecordingEntity(
     val projectTag: String? = null,
 
     val contentUri: String? = null,
+
+    // ---- v5 (R3): LUT do monitor no INÍCIO do take; só metadado (o arquivo gravado nunca leva a LUT).
+    // Todos null = nenhuma LUT ligada no monitor ao começar, ou gravação anterior à versão 5.
+
+    /** Caminho da LUT dentro de `luts/` (mesmo `relativePath` de `GET /api/luts`); null se não der para expressá-lo. */
+    val lutRelativePath: String? = null,
+
+    /** SHA-256 (hex minúsculo) do .cube no início do take; null se ainda não estava calculado. */
+    val lutSha256: String? = null,
+
+    /** Nome de exibição da LUT no celular (o que o operador escolheu no monitor). */
+    val lutName: String? = null,
+
+    /** Intensidade da LUT no monitor (0..1, `lut_intensity`). */
+    val lutIntensity: Float? = null,
 )

@@ -63,6 +63,43 @@ object RecordingFormat {
         return text
     }
 
+    /**
+     * Largura × altura a partir do texto salvo no banco, ou null se não der para saber.
+     *  - "LxA" (registros antigos/importados): exatamente o que está escrito, inclusive retrato;
+     *  - rótulo ("1080p", "1440p", "4K", "720p" e as grafias FHD/QHD/UHD/HD/2K/2160p): o quadro
+     *    16:9 em paisagem da tabela de gravação (o rótulo não guarda a orientação do take);
+     *  - "<n>p" de arquivos importados (ex.: "480p"): n de altura em 16:9, largura par.
+     */
+    fun sizeFromResolution(raw: String?): Pair<Int, Int>? {
+        val text = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (text.isEmpty()) return null
+        val parts = text.split('x')
+        if (parts.size == 2) {
+            val w = parts[0].trim().toIntOrNull()
+            val h = parts[1].trim().toIntOrNull()
+            return if (w != null && h != null && w > 0 && h > 0) w to h else null
+        }
+        return when (text) {
+            "4k", "uhd", "2160p" -> 3840 to 2160
+
+            "1440p", "qhd", "2k" -> 2560 to 1440
+
+            "1080p", "fhd" -> 1920 to 1080
+
+            "720p", "hd" -> 1280 to 720
+
+            else -> {
+                val lines = text.removeSuffix("p").toIntOrNull()
+                if (text.endsWith("p") && lines != null && lines in MIN_LINES..MAX_LINES) {
+                    val width = (lines * 16 / 9.0).roundToInt()
+                    (width + width % 2) to lines
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
     /** "H.264"/"H.265" a partir de qualquer grafia comum (mime, hevc, avc, h264...). */
     fun codecLabel(raw: String?): String {
         val t = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -119,4 +156,6 @@ object RecordingFormat {
 
     const val UNKNOWN = "—"
     private const val BPS_THRESHOLD = 1000
+    private const val MIN_LINES = 120
+    private const val MAX_LINES = 4320
 }

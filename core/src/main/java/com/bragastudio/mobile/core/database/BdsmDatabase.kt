@@ -20,12 +20,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  *  - Version 2: lut_table, recording_table
  *  - Version 3: recording_table ganha a coluna contentUri (SAF/armazenamento)
  *  - Version 4: índice único lut_table(filePath) (com deduplicação) e índice recording_table(filePath)
+ *  - Version 5: recording_table ganha lutRelativePath, lutSha256, lutName e lutIntensity (LUT do take, R3)
  *
  * exportSchema = true: ao buildar, o Room exporta o schema em core/schemas/.
  * Comite o JSON gerado; e a unica forma de validar migracoes futuras com o
  * MigrationTestHelper em vez de descobrir divergencia so em producao.
  */
-@Database(entities = [LutEntity::class, RecordingEntity::class], version = 4, exportSchema = true)
+@Database(entities = [LutEntity::class, RecordingEntity::class], version = 5, exportSchema = true)
 abstract class BdsmDatabase : RoomDatabase() {
 
     abstract fun lutDao(): LutDao
@@ -107,8 +108,23 @@ abstract class BdsmDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Migração 4 -> 5 (R3): a gravação passa a registrar a LUT ligada no monitor no início do take.
+         * Só colunas anuláveis e sem DEFAULT: as gravações existentes ficam com tudo NULL ("sem LUT
+         * marcada") e versões antigas do app nunca leem estas colunas.
+         * Exposta (pública) de propósito para o MigrationTestHelper (androidTest).
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `recording_table` ADD COLUMN `lutRelativePath` TEXT")
+                db.execSQL("ALTER TABLE `recording_table` ADD COLUMN `lutSha256` TEXT")
+                db.execSQL("ALTER TABLE `recording_table` ADD COLUMN `lutName` TEXT")
+                db.execSQL("ALTER TABLE `recording_table` ADD COLUMN `lutIntensity` REAL")
+            }
+        }
+
         /** Todas as migrações, em ordem. Usada pelo builder (produção) e disponível a testes. */
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         /**
          * Ao abrir o banco (início do processo, antes de qualquer gravação poder começar),
@@ -136,7 +152,7 @@ abstract class BdsmDatabase : RoomDatabase() {
             )
                 // Sem fallback destrutivo: um conflito de versão deve falhar em vez de
                 // apagar gravações/LUTs do usuário de forma silenciosa. Migrações
-                // explícitas 1→2, 2→3 e 3→4 cobrem a cadeia completa.
+                // explícitas 1→2, 2→3, 3→4 e 4→5 cobrem a cadeia completa.
                 .addMigrations(*ALL_MIGRATIONS)
                 .addCallback(orphanRecordingsCallback)
                 .build()

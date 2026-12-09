@@ -22,7 +22,23 @@ data class DeviceInfoResponse(
     val totalStorageBytes: Long,
     val freeStorageBytes: Long,
     val isCharging: Boolean,
+    /**
+     * Recursos do Link presentes neste app ([LinkFeatures]), para o PC detectar o suporte sem
+     * depender da versão. Só na resposta completa (com token) de `/api/discovery/info`.
+     */
+    val features: List<String> = emptyList(),
 )
+
+/** Identificadores de recurso anunciados em [DeviceInfoResponse.features]. */
+object LinkFeatures {
+    /** `GET /api/luts/{path...}` baixa o .cube (com Range). */
+    const val LUT_DOWNLOAD = "lut-download"
+
+    /** `GET /api/media` traz `lut` (LUT do monitor no início de cada take). */
+    const val RECORDING_LUT = "recording-lut"
+
+    val ALL: List<String> = listOf(LUT_DOWNLOAD, RECORDING_LUT)
+}
 
 @Singleton
 class DeviceInfoService @Inject constructor(
@@ -42,6 +58,7 @@ class DeviceInfoService @Inject constructor(
             totalStorageBytes = totalStorage,
             freeStorageBytes = freeStorage,
             isCharging = isCharging,
+            features = LinkFeatures.ALL,
         )
     }
 

@@ -4,6 +4,7 @@ import android.util.Log
 import com.bragastudio.mobile.network.auth.LinkAuthManager
 import com.bragastudio.mobile.network.service.TransferNotifier
 import com.bragastudio.mobile.network.sharing.DeviceInfoService
+import com.bragastudio.mobile.network.sharing.LutContentValidator
 import com.bragastudio.mobile.network.sharing.LutLibraryService
 import com.bragastudio.mobile.network.sharing.MediaLibraryService
 import io.ktor.server.engine.embeddedServer
@@ -34,6 +35,7 @@ class LinkServer @Inject constructor(
     private val deviceInfoService: DeviceInfoService,
     private val mediaLibraryService: MediaLibraryService,
     private val lutLibraryService: LutLibraryService,
+    private val lutContentValidator: LutContentValidator,
     private val transferNotifier: TransferNotifier,
     private val linkAuthManager: LinkAuthManager,
     private val linkTelemetry: LinkTelemetry,
@@ -87,6 +89,7 @@ class LinkServer @Inject constructor(
             deviceInfo = deviceInfoService,
             media = mediaLibraryService,
             luts = lutLibraryService,
+            lutValidator = lutContentValidator,
             notifier = transferNotifier,
             telemetry = linkTelemetry,
             currentState = { currentState },

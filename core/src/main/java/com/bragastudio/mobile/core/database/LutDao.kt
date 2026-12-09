@@ -59,4 +59,15 @@ interface LutDao {
 
     @Query("UPDATE lut_table SET isActive = 0 WHERE isActive = 1")
     suspend fun deactivateAll()
+
+    /**
+     * Grava o retrato do arquivo usado no cálculo do [LutEntity.checksumSha256]: tamanho e
+     * `lastModified` são a chave de validade do hash (arquivo mudou → hash recalculado). UPDATE
+     * parcial de propósito: nunca toca em isActive/displayName, que a UI pode estar mudando ao mesmo tempo.
+     */
+    @Query(
+        "UPDATE lut_table SET checksumSha256 = :checksumSha256, sizeBytes = :sizeBytes, " +
+            "modificationDate = :modificationDate WHERE id = :id",
+    )
+    suspend fun updateFileChecksum(id: String, checksumSha256: String, sizeBytes: Long, modificationDate: Long)
 }

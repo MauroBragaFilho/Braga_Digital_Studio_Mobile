@@ -5,6 +5,7 @@ import com.bragastudio.mobile.network.auth.LinkAuthManager
 import com.bragastudio.mobile.network.auth.PairState
 import com.bragastudio.mobile.network.service.TransferNotifier
 import com.bragastudio.mobile.network.sharing.DeviceInfoService
+import com.bragastudio.mobile.network.sharing.LutContentValidator
 import com.bragastudio.mobile.network.sharing.LutLibraryService
 import com.bragastudio.mobile.network.sharing.MediaLibraryService
 import io.ktor.http.ContentType
@@ -59,6 +60,8 @@ internal class LinkModuleDeps(
     val deviceInfo: DeviceInfoService,
     val media: MediaLibraryService,
     val luts: LutLibraryService,
+    /** Confere o conteúdo de cada .cube enviado (LutParser, injetado a partir de core-media). */
+    val lutValidator: LutContentValidator,
     val notifier: TransferNotifier,
     val telemetry: LinkTelemetry,
     val currentState: () -> LinkState,
@@ -185,6 +188,18 @@ internal fun Application.linkModule(deps: LinkModuleDeps) {
                 call.respondText(LinkJson.instance.encodeToString(luts), ContentType.Application.Json)
             }
 
+            // Baixa o .cube (R2: puxar LUT do celular para o PC). Mesmo padrão de segmentos do
+            // DELETE; o cliente confere a integridade com o `hash` de GET /api/luts.
+            get("/luts/{path...}") {
+                val pathParams = call.parameters.getAll("path") ?: return@get call.respond(HttpStatusCode.BadRequest)
+                val relativePath = pathParams.joinToString("/")
+                if (deps.luts.resolveSafe(relativePath) == null) {
+                    return@get call.respond(HttpStatusCode.BadRequest, "Invalid path")
+                }
+                val file = deps.luts.getLutFile(relativePath) ?: return@get call.respond(HttpStatusCode.NotFound)
+                call.respondFileWithRange(file)
+            }
+
             delete("/luts/{path...}") {
                 val pathParams = call.parameters.getAll("path") ?: return@delete call.respond(HttpStatusCode.BadRequest)
                 val relativePath = pathParams.joinToString("/")
@@ -244,6 +259,17 @@ internal fun Application.linkModule(deps: LinkModuleDeps) {
                 if (deps.luts.resolveSafe(relativePath) == null) {
                     return@post call.respond(HttpStatusCode.BadRequest, "Invalid relativePath")
                 }
+                // Conteúdo que o celular não consegue aplicar (1D, truncado, fora de 2..65, > 16 MB)
+                // é recusado aqui, em vez de gravado e depois ignorado em silêncio pela sincronização.
+                val problem = try {
+                    deps.lutValidator.problemWith(bytes)
+                } catch (e: Exception) {
+                    e.message ?: "falha ao validar"
+                }
+                if (problem != null) {
+                    Log.w(TAG, "Upload de LUT recusado ($relativePath): $problem")
+                    return@post call.respond(HttpStatusCode.BadRequest, "Invalid LUT")
+                }
 
                 val newHash = java.security.MessageDigest.getInstance("SHA-256")
                     .digest(bytes).joinToString("") { "%02x".format(it) }
@@ -258,7 +284,7 @@ internal fun Application.linkModule(deps: LinkModuleDeps) {
                     return@post
                 }
 
-                if (deps.luts.saveLut(relativePath, bytes)) {
+                if (deps.luts.saveLut(relativePath, bytes, newHash)) {
                     deps.notifier.notifyLutsSynced(1)
                     call.respond(HttpStatusCode.OK)
                 } else {

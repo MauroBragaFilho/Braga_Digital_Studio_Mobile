@@ -12,7 +12,7 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object CoreDatabaseModule {
 
-    // getInstance registra BdsmDatabase.ALL_MIGRATIONS (1->2, 2->3, 3->4) e o callback que
+    // getInstance registra BdsmDatabase.ALL_MIGRATIONS (1->2, 2->3, 3->4, 4->5) e o callback que
     // reconcilia takes IN_PROGRESS órfãos na abertura; sem fallback destrutivo.
     @Provides
     @Singleton

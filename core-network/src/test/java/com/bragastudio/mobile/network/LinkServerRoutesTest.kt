@@ -1,11 +1,15 @@
 package com.bragastudio.mobile.network
 
 import android.content.Context
+import com.bragastudio.mobile.core.database.RecordingEntity
+import com.bragastudio.mobile.core.repository.RecordingRepository
 import com.bragastudio.mobile.network.auth.FakeAuthStore
 import com.bragastudio.mobile.network.auth.LinkAuthManager
 import com.bragastudio.mobile.network.service.TransferNotifier
 import com.bragastudio.mobile.network.sharing.DeviceInfoResponse
 import com.bragastudio.mobile.network.sharing.DeviceInfoService
+import com.bragastudio.mobile.network.sharing.LinkFeatures
+import com.bragastudio.mobile.network.sharing.LutContentValidator
 import com.bragastudio.mobile.network.sharing.LutLibraryService
 import com.bragastudio.mobile.network.sharing.MediaLibraryService
 import io.ktor.client.call.body
@@ -29,12 +33,20 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import java.io.File
+import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -57,6 +69,17 @@ class LinkServerRoutesTest {
     private lateinit var telemetry: LinkTelemetry
     private lateinit var luts: LutLibraryService
     private lateinit var deps: LinkModuleDeps
+    private lateinit var ext: File
+    private lateinit var deviceInfo: DeviceInfoService
+    private var deviceInfoResponse = DeviceInfoResponse(
+        deviceName = "Teste", deviceModel = "Modelo", appVersion = "1.0",
+        batteryLevel = 80, totalStorageBytes = 100, freeStorageBytes = 50, isCharging = false,
+    )
+
+    /** Resposta do validador de conteúdo de LUT (null = LUT válida) e o que ele recebeu. */
+    private var lutProblem: String? = null
+    private var lutValidatorThrows = false
+    private val validated = mutableListOf<ByteArray>()
 
     @Before
     fun setUp() {
@@ -67,28 +90,33 @@ class LinkServerRoutesTest {
         telemetry = LinkTelemetry()
 
         val context = mockk<Context>()
-        every { context.getExternalFilesDir(null) } returns tmp.newFolder("ext")
+        ext = tmp.newFolder("ext")
+        every { context.getExternalFilesDir(null) } returns ext
         luts = LutLibraryService(context)
 
-        val deviceInfo = mockk<DeviceInfoService>()
-        every { deviceInfo.getDeviceInfo() } returns DeviceInfoResponse(
-            deviceName = "Teste", deviceModel = "Modelo", appVersion = "1.0",
-            batteryLevel = 80, totalStorageBytes = 100, freeStorageBytes = 50, isCharging = false,
-        )
+        deviceInfo = mockk()
+        every { deviceInfo.getDeviceInfo() } answers { deviceInfoResponse }
         coEvery { media.getMediaList() } returns emptyList()
 
-        deps = LinkModuleDeps(
-            auth = auth,
-            deviceInfo = deviceInfo,
-            media = media,
-            luts = luts,
-            notifier = notifier,
-            telemetry = telemetry,
-            currentState = { LinkState() },
-            wsClients = MutableStateFlow(0),
-            lutMaxUploadBytes = 1024,
-        )
+        deps = buildDeps()
     }
+
+    private fun buildDeps() = LinkModuleDeps(
+        auth = auth,
+        deviceInfo = deviceInfo,
+        media = media,
+        luts = luts,
+        lutValidator = LutContentValidator { bytes ->
+            validated += bytes
+            if (lutValidatorThrows) throw IllegalStateException("parser quebrou")
+            lutProblem
+        },
+        notifier = notifier,
+        telemetry = telemetry,
+        currentState = { LinkState() },
+        wsClients = MutableStateFlow(0),
+        lutMaxUploadBytes = 1024,
+    )
 
     @After
     fun tearDown() {
@@ -233,6 +261,138 @@ class LinkServerRoutesTest {
         verify { notifier.notifyLutsSynced(1) }
     }
 
+    private suspend fun ApplicationTestBuilder.uploadLut(token: String, relativePath: String, content: ByteArray) = client.post("/api/luts/upload") {
+        header(HttpHeaders.Authorization, "Bearer $token")
+        setBody(
+            MultiPartFormDataContent(
+                formData {
+                    append("relativePath", relativePath)
+                    append(
+                        "file", content,
+                        Headers.build {
+                            append(HttpHeaders.ContentDisposition, "filename=\"${relativePath.substringAfterLast('/')}\"")
+                        },
+                    )
+                },
+            ),
+        )
+    }
+
+    @Test
+    fun `upload valida o conteudo com o validador antes de gravar`() = withServer {
+        val token = pairClient()
+        val content = "LUT_3D_SIZE 2\n".toByteArray()
+        assertEquals(HttpStatusCode.OK, uploadLut(token, "a.cube", content).status)
+        assertEquals(content.toList(), validated.single().toList())
+    }
+
+    @Test
+    fun `upload de LUT invalida retorna 400 Invalid LUT sem gravar nem notificar`() = withServer {
+        val token = pairClient()
+        lutProblem = "LUT 1D não é suportada."
+        val r = uploadLut(token, "cinema/um-d.cube", "LUT_1D_SIZE 2".toByteArray())
+        assertEquals(HttpStatusCode.BadRequest, r.status)
+        assertEquals("Invalid LUT", r.bodyAsText())
+        assertTrue(luts.getLutsList().isEmpty())
+        assertTrue(File(ext, "luts").walkTopDown().none { it.isFile })
+        verify(exactly = 0) { notifier.notifyLutsSynced(any()) }
+    }
+
+    @Test
+    fun `falha do validador tambem recusa o upload com 400`() = withServer {
+        val token = pairClient()
+        lutValidatorThrows = true
+        val r = uploadLut(token, "a.cube", "qualquer".toByteArray())
+        assertEquals(HttpStatusCode.BadRequest, r.status)
+        assertEquals("Invalid LUT", r.bodyAsText())
+        assertTrue(luts.getLutsList().isEmpty())
+    }
+
+    @Test
+    fun `upload com caminho invalido nem chega ao validador`() = withServer {
+        val token = pairClient()
+        assertEquals(HttpStatusCode.BadRequest, uploadLut(token, "../fora.cube", "x".toByteArray()).status)
+        assertTrue(validated.isEmpty())
+    }
+
+    // ---- GET /api/luts/{path...} (R2) ----------------------------------------------------------
+
+    private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun `download de LUT exige token`() = withServer {
+        luts.saveLut("a.cube", "LUT_3D_SIZE 2".toByteArray())
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/luts/a.cube").status)
+        assertEquals(
+            HttpStatusCode.Unauthorized,
+            client.get("/api/luts/a.cube") { header(HttpHeaders.Authorization, "Bearer token-errado") }.status,
+        )
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/luts/a.cube?token=token-errado").status)
+    }
+
+    @Test
+    fun `download de LUT devolve o cube inteiro e o hash da lista confere`() = withServer {
+        val content = ByteArray(300) { (it % 251).toByte() }
+        assertTrue(luts.saveLut("cinema/film/look.cube", content))
+        val token = pairClient()
+
+        val r = client.get("/api/luts/cinema/film/look.cube") { header(HttpHeaders.Authorization, "Bearer $token") }
+        assertEquals(HttpStatusCode.OK, r.status)
+        assertEquals("bytes", r.headers[HttpHeaders.AcceptRanges])
+        val body = r.body<ByteArray>()
+        assertEquals(content.toList(), body.toList())
+
+        val listed = luts.getLutsList().single()
+        assertEquals("cinema/film/look.cube", listed.relativePath)
+        assertEquals(listed.hash, sha256(body))
+        // baixar LUT não é "gravação copiada"
+        verify(exactly = 0) { notifier.notifyRecordingsCopied(any()) }
+    }
+
+    @Test
+    fun `download de LUT aceita Range e token por query`() = withServer {
+        val content = ByteArray(100) { it.toByte() }
+        luts.saveLut("look.cube", content)
+        val token = pairClient()
+
+        val meio = client.get("/api/luts/look.cube?token=$token") { header(HttpHeaders.Range, "bytes=10-19") }
+        assertEquals(HttpStatusCode.PartialContent, meio.status)
+        assertEquals("bytes 10-19/100", meio.headers[HttpHeaders.ContentRange])
+        assertEquals(content.copyOfRange(10, 20).toList(), meio.body<ByteArray>().toList())
+
+        val fora = client.get("/api/luts/look.cube?token=$token") { header(HttpHeaders.Range, "bytes=500-600") }
+        assertEquals(HttpStatusCode.RequestedRangeNotSatisfiable, fora.status)
+    }
+
+    @Test
+    fun `download de LUT com path invalido retorna 400 e inexistente 404`() = withServer {
+        // arquivo FORA de luts/: nunca pode ser servido por travessia
+        File(ext, "segredo.cube").writeText("segredo")
+        val token = pairClient()
+        suspend fun get(path: String) = client.get("/api/luts/$path") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+        }
+        for (bad in listOf("notacube.txt", "a%5Cb.cube", "a/b/c/d/e.cube", "..%2Fsegredo.cube", "%2E%2E/segredo.cube", "a%00.cube")) {
+            val r = get(bad)
+            assertEquals(bad, HttpStatusCode.BadRequest, r.status)
+            assertEquals(bad, "Invalid path", r.bodyAsText())
+        }
+        assertEquals(HttpStatusCode.NotFound, get("nao-existe.cube").status)
+        assertEquals(HttpStatusCode.NotFound, get("cinema/nao-existe.cube").status)
+    }
+
+    @Test
+    fun `lista de LUTs continua em GET api luts com a rota de download presente`() = withServer {
+        luts.saveLut("cinema/a.cube", "LUT_3D_SIZE 2".toByteArray())
+        val token = pairClient()
+        val r = client.get("/api/luts") { header(HttpHeaders.Authorization, "Bearer $token") }
+        assertEquals(HttpStatusCode.OK, r.status)
+        assertTrue(r.headers[HttpHeaders.ContentType]!!.startsWith(ContentType.Application.Json.toString()))
+        val item = kotlinx.serialization.json.Json.parseToJsonElement(r.bodyAsText()).jsonArray.single().jsonObject
+        assertEquals("cinema/a.cube", item["relativePath"]!!.jsonPrimitive.content)
+        assertEquals(64, item["hash"]!!.jsonPrimitive.content.length)
+    }
+
     // ---- 413 ---------------------------------------------------------------------------
 
     @Test
@@ -363,5 +523,134 @@ class LinkServerRoutesTest {
         assertEquals("bytes */100", r.headers[HttpHeaders.ContentRange])
         assertEquals(HttpStatusCode.NotFound, client.get("/api/media/naoexiste/download?token=$token").status)
         verify(exactly = 0) { notifier.notifyRecordingsCopied(any()) }
+    }
+
+    // ---- GET /api/media: LUT do take (R4) e dimensões --------------------------------------------
+
+    private fun recording(
+        id: String,
+        resolution: String = "1080p",
+        status: String = "COMPLETED",
+        lutRelativePath: String? = null,
+        lutSha256: String? = null,
+        lutName: String? = null,
+        lutIntensity: Float? = null,
+    ) = RecordingEntity(
+        id = id, fileName = "$id.mp4", filePath = "/x/$id.mp4", thumbnailPath = "",
+        durationMs = 2_500, sizeBytes = 1_000, resolution = resolution, frameRate = 30, codec = "H.265",
+        bitrate = 50, audioCodec = "AAC", audioSampleRate = 48_000, createdAt = 0L, status = status,
+        lutRelativePath = lutRelativePath, lutSha256 = lutSha256, lutName = lutName, lutIntensity = lutIntensity,
+    )
+
+    /** Liga o servidor a um MediaLibraryService de verdade sobre estas linhas do Room. */
+    private fun serveRecordings(vararg rows: RecordingEntity) {
+        val repo = mockk<RecordingRepository>()
+        every { repo.getAllRecordings() } returns flowOf(rows.toList())
+        media = MediaLibraryService(repo)
+        deps = buildDeps()
+    }
+
+    private suspend fun ApplicationTestBuilder.mediaById(token: String): Map<String, JsonObject> {
+        val r = client.get("/api/media") { header(HttpHeaders.Authorization, "Bearer $token") }
+        assertEquals(HttpStatusCode.OK, r.status)
+        return kotlinx.serialization.json.Json.parseToJsonElement(r.bodyAsText()).jsonArray
+            .associate { it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject }
+    }
+
+    @Test
+    fun `media traz a LUT do take e null para gravacao sem LUT ou antiga`() {
+        val hash = "ab".repeat(32)
+        serveRecordings(
+            recording("com-lut", lutRelativePath = "cinema/look.cube", lutSha256 = hash, lutName = "cinema / look", lutIntensity = 0.75f),
+            recording("sem-lut"),
+            recording("gravando", status = "IN_PROGRESS", lutName = "x", lutIntensity = 1f),
+        )
+        withServer {
+            val items = mediaById(pairClient())
+            assertEquals(setOf("com-lut", "sem-lut"), items.keys) // só gravações concluídas
+
+            val lut = items.getValue("com-lut")["lut"]!!.jsonObject
+            assertEquals("cinema/look.cube", lut["relativePath"]!!.jsonPrimitive.content)
+            assertEquals("cinema / look", lut["name"]!!.jsonPrimitive.content)
+            assertEquals(hash, lut["hash"]!!.jsonPrimitive.content)
+            assertEquals(0.75f, lut["intensity"]!!.jsonPrimitive.float)
+            assertEquals(setOf("relativePath", "name", "hash", "intensity"), lut.keys)
+
+            // o campo existe e vem explicitamente null
+            val semLut = items.getValue("sem-lut")
+            assertTrue(semLut.containsKey("lut"))
+            assertEquals(JsonNull, semLut["lut"])
+        }
+    }
+
+    @Test
+    fun `media com LUT embutida ou hash pendente usa string vazia`() {
+        serveRecordings(
+            recording("embutida", lutName = "Rec709", lutIntensity = 0.5f),
+            recording("sem-hash", lutRelativePath = "a.cube", lutName = "A", lutIntensity = 1f),
+        )
+        withServer {
+            val items = mediaById(pairClient())
+            val embutida = items.getValue("embutida")["lut"]!!.jsonObject
+            assertEquals("", embutida["relativePath"]!!.jsonPrimitive.content)
+            assertEquals("", embutida["hash"]!!.jsonPrimitive.content)
+            assertEquals("Rec709", embutida["name"]!!.jsonPrimitive.content)
+            assertEquals(0.5f, embutida["intensity"]!!.jsonPrimitive.float)
+
+            val semHash = items.getValue("sem-hash")["lut"]!!.jsonObject
+            assertEquals("a.cube", semHash["relativePath"]!!.jsonPrimitive.content)
+            assertEquals("", semHash["hash"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `media calcula largura e altura a partir do rotulo da resolucao`() {
+        serveRecordings(
+            recording("r1080", resolution = "1080p"),
+            recording("r1440", resolution = "1440p"),
+            recording("r4k", resolution = "4K"),
+            recording("r720", resolution = "720p"),
+            recording("retrato", resolution = "1080x1920"),
+            recording("desconhecida", resolution = "—"),
+        )
+        withServer {
+            val items = mediaById(pairClient())
+            fun size(id: String) = items.getValue(id).let { it["width"]!!.jsonPrimitive.int to it["height"]!!.jsonPrimitive.int }
+            assertEquals(1920 to 1080, size("r1080"))
+            assertEquals(2560 to 1440, size("r1440"))
+            assertEquals(3840 to 2160, size("r4k"))
+            assertEquals(1280 to 720, size("r720"))
+            assertEquals(1080 to 1920, size("retrato"))
+            assertEquals(1920 to 1080, size("desconhecida")) // padrão anterior
+        }
+    }
+
+    // ---- features em /api/discovery/info ----------------------------------------------------------
+
+    @Test
+    fun `discovery completo anuncia features e o minimo nao`() = withServer {
+        deviceInfoResponse = deviceInfoResponse.copy(features = LinkFeatures.ALL)
+        val token = pairClient()
+
+        val full = kotlinx.serialization.json.Json.parseToJsonElement(
+            client.get("/api/discovery/info?token=$token").bodyAsText(),
+        ).jsonObject
+        assertEquals(
+            listOf("lut-download", "recording-lut"),
+            full["features"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // sem token: continua só { deviceName, deviceModel, appVersion, authRequired }
+        val minimal = kotlinx.serialization.json.Json.parseToJsonElement(client.get("/api/discovery/info").bodyAsText()).jsonObject
+        assertEquals(setOf("deviceName", "deviceModel", "appVersion", "authRequired"), minimal.keys)
+        assertFalse(minimal.containsKey("features"))
+    }
+
+    @Test
+    fun `discovery de app sem features serializa lista vazia`() = withServer {
+        val full = kotlinx.serialization.json.Json.parseToJsonElement(
+            client.get("/api/discovery/info?token=${pairClient()}").bodyAsText(),
+        ).jsonObject
+        assertEquals(0, full["features"]!!.jsonArray.size)
     }
 }

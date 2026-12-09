@@ -6,6 +6,7 @@ import com.bragastudio.mobile.network.unmockAndroidLog
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -121,6 +122,7 @@ class LutLibraryServiceTest {
         assertEquals(list[0].hash, conflict!!.existingHash)
         // nao deixa arquivo temporario para tras
         assertFalse(File(lutsRoot(), "cinema/look.cube.part").exists())
+        assertTrue(lutsRoot().walkTopDown().none { it.name.endsWith(".part") })
     }
 
     @Test
@@ -157,5 +159,109 @@ class LutLibraryServiceTest {
         assertFalse(service.saveLut("../x.cube", ByteArray(1)))
         assertFalse(service.deleteLut("nao-existe.cube"))
         assertFalse(none.await())
+    }
+
+    // ---- hash: cache por tamanho + lastModified ------------------------------------------
+
+    private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private val fakeHash = "a".repeat(64)
+
+    @Test
+    fun `hash da lista e o SHA-256 do conteudo`() {
+        val content = "LUT_3D_SIZE 2\n0 0 0\n".toByteArray()
+        service.saveLut("look.cube", content)
+        assertEquals(sha256(content), service.getLutsList().single().hash)
+        assertEquals(sha256(content), service.sha256Of(File(lutsRoot(), "look.cube")))
+    }
+
+    @Test
+    fun `hash lembrado vale enquanto tamanho e data do arquivo nao mudam`() {
+        service.saveLut("look.cube", ByteArray(10) { 1 })
+        val file = File(lutsRoot(), "look.cube")
+        service.rememberHash(file, file.length(), file.lastModified(), fakeHash)
+        // não relê o arquivo: devolve o hash conhecido
+        assertEquals(fakeHash, service.getLutsList().single().hash)
+        assertEquals(fakeHash, service.sha256Of(file))
+    }
+
+    @Test
+    fun `arquivo trocado por fora invalida o hash lembrado`() {
+        service.saveLut("look.cube", ByteArray(10) { 1 })
+        val file = File(lutsRoot(), "look.cube")
+        val lastModified = file.lastModified()
+        service.rememberHash(file, file.length(), lastModified, fakeHash)
+
+        // mesmo tamanho, outra data
+        file.writeBytes(ByteArray(10) { 2 })
+        file.setLastModified(lastModified - 10_000)
+        assertEquals(sha256(ByteArray(10) { 2 }), service.sha256Of(file))
+
+        // outro tamanho, mesma data
+        service.rememberHash(file, file.length(), file.lastModified(), fakeHash)
+        val modified = file.lastModified()
+        file.writeBytes(ByteArray(11) { 3 })
+        file.setLastModified(modified)
+        assertEquals(sha256(ByteArray(11) { 3 }), service.getLutsList().single().hash)
+    }
+
+    @Test
+    fun `rememberHash ignora hash fora do formato e retrato de arquivo vazio`() {
+        val content = ByteArray(8) { 7 }
+        service.saveLut("look.cube", content)
+        val file = File(lutsRoot(), "look.cube")
+        service.rememberHash(file, file.length(), file.lastModified(), "XYZ")
+        service.rememberHash(file, file.length(), file.lastModified(), "A".repeat(64)) // maiúsculo não é o formato
+        service.rememberHash(file, 0L, file.lastModified(), fakeHash)
+        assertEquals(sha256(content), service.sha256Of(file))
+    }
+
+    @Test
+    fun `saveLut usa o hash informado e descarta o anterior`() {
+        service.saveLut("look.cube", ByteArray(5) { 1 }, sha256 = fakeHash)
+        assertEquals(fakeHash, service.getLutsList().single().hash)
+
+        // regravado sem hash: o lembrado do arquivo anterior não vale mais
+        val novo = ByteArray(5) { 9 }
+        service.saveLut("look.cube", novo)
+        assertEquals(sha256(novo), service.getLutsList().single().hash)
+    }
+
+    @Test
+    fun `uploads simultaneos do mesmo caminho nunca deixam hash de um com o conteudo do outro`() {
+        val a = ByteArray(40) { 1 }
+        val b = ByteArray(41) { 2 }
+        val hashes = mapOf(a.size to sha256(a), b.size to sha256(b))
+        val file = File(lutsRoot(), "x.cube")
+        repeat(40) {
+            file.delete()
+            val start = java.util.concurrent.CountDownLatch(1)
+            val threads = listOf(a, b).map { content ->
+                Thread {
+                    start.await()
+                    service.saveLut("x.cube", content, sha256 = hashes.getValue(content.size))
+                }.apply { start() }
+            }
+            start.countDown()
+            threads.forEach { it.join() }
+            if (file.exists()) {
+                // o hash anunciado é sempre o do conteúdo que ficou no disco
+                assertEquals(sha256(file.readBytes()), service.getLutsList().single().hash)
+            }
+        }
+        assertTrue(lutsRoot().walkTopDown().none { it.name.endsWith(".part") })
+    }
+
+    @Test
+    fun `checkConflict usa o mesmo hash da lista`() {
+        val content = ByteArray(6) { 4 }
+        service.saveLut("look.cube", content)
+        assertNull(service.checkConflict("look.cube", sha256(content)))
+        assertNotNull(service.checkConflict("look.cube", fakeHash))
+    }
+
+    @Test
+    fun `arquivo ilegivel ou inexistente devolve hash vazio sem guardar`() {
+        assertEquals("", service.sha256Of(File(lutsRoot(), "nao-existe.cube")))
     }
 }

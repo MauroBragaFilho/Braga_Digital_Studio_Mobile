@@ -17,6 +17,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -63,11 +64,26 @@ class LutRepositoryImpl @Inject constructor(
         }
     }
 
+    @Volatile private var libraryService: LutLibraryService? = null
+
+    /** O [LutLibraryService] (cache de hash do Link), ou null se o Hilt não o oferecer (ex.: testes). */
+    private fun lutLibrary(): LutLibraryService? = libraryService ?: try {
+        EntryPointAccessors.fromApplication(context, LutLibraryEntryPoint::class.java).lutLibraryService()
+            .also { libraryService = it }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * SHA-256 de [file] pelo cache do Link (mesmo valor de `GET /api/luts`); sem o serviço, calcula
+     * aqui. null se o arquivo não puder ser lido. Sempre em Dispatchers.IO, nunca na gravação.
+     */
+    private fun checksumOf(file: File): String? = (lutLibrary()?.sha256Of(file) ?: sha256Hex(file)).takeIf { it.isNotEmpty() }
+
     private suspend fun observeLibraryChanges() {
-        val service = try {
-            EntryPointAccessors.fromApplication(context, LutLibraryEntryPoint::class.java).lutLibraryService()
-        } catch (e: Exception) {
-            Log.w(TAG, "LutLibraryService indisponível; sincronização por evento desativada", e)
+        val service = lutLibrary()
+        if (service == null) {
+            Log.w(TAG, "LutLibraryService indisponível; sincronização por evento desativada")
             return
         }
         try {
@@ -176,21 +192,27 @@ class LutRepositoryImpl @Inject constructor(
             temp.copyTo(dest, overwrite = true)
 
             val now = System.currentTimeMillis()
+            // Tamanho + lastModified do arquivo são a chave de validade do checksum (ver syncLutsFromDisk).
+            val length = dest.length()
+            val lastModified = dest.lastModified()
+            val checksum = checksumOf(dest)
             val existing = lutDao.getLutByFilePath(dest.absolutePath)
             val entity = existing?.copy(
-                sizeBytes = dest.length(),
-                modificationDate = now,
+                sizeBytes = length,
+                modificationDate = lastModified,
+                checksumSha256 = checksum,
             ) ?: LutEntity(
                 id = generateUniqueId(name),
                 fileName = name,
                 displayName = generateDisplayName(name),
                 filePath = dest.absolutePath,
                 type = "3D LUT",
-                sizeBytes = dest.length(),
+                sizeBytes = length,
                 creationDate = now,
-                modificationDate = now,
+                modificationDate = lastModified,
                 isActive = false,
                 isBuiltIn = false,
+                checksumSha256 = checksum,
             )
             // REPLACE mantém a linha única por filePath; isActive é preservado via copy().
             lutDao.insertLut(entity)
@@ -217,7 +239,8 @@ class LutRepositoryImpl @Inject constructor(
      *  - `getExternalFilesDir/luts` é varrido recursivamente (o Link grava em subpastas);
      *    a identidade é o caminho, então duas LUTs de mesmo nome em pastas diferentes coexistem;
      *  - linhas cujo arquivo sumiu (apagado pelo Link/usuário) saem do Room;
-     *  - só entram LUTs 3D com cabeçalho válido (1D e arquivos quebrados são ignorados).
+     *  - só entram LUTs 3D com cabeçalho válido (1D e arquivos quebrados são ignorados);
+     *  - por último, `checksumSha256` de cada LUT do disco é conferido (ver [refreshChecksums]).
      */
     override suspend fun syncLutsFromDisk() = withContext(Dispatchers.IO) {
         syncMutex.withLock {
@@ -299,6 +322,34 @@ class LutRepositoryImpl @Inject constructor(
                     ),
                 )
             }
+
+            // 3. Depois de inserir/remover (a LUT nova já aparece na lista), o hash de cada arquivo.
+            refreshChecksums(physical)
+        }
+    }
+
+    /**
+     * Mantém `checksumSha256` em dia com o arquivo, fora da gravação (Dispatchers.IO, sob o
+     * syncMutex). O hash vale enquanto `sizeBytes` e `modificationDate` da linha forem o tamanho e
+     * o `lastModified` do arquivo; se o arquivo mudou (ex.: trocado pelo PC com DELETE + POST) ou
+     * o hash falta, recalcula e grava os três juntos. Os hashes válidos alimentam o cache do
+     * [LutLibraryService], para `GET /api/luts` não reler os .cube.
+     */
+    private suspend fun refreshChecksums(physical: List<File>) {
+        val library = lutLibrary()
+        val rows = lutDao.getAllLutsSync().filter { !it.isBuiltIn }.associateBy { it.filePath }
+        physical.forEach { file ->
+            val row = rows[file.absolutePath] ?: return@forEach // 1D/sem cabeçalho: fora do Room
+            val length = file.length()
+            val lastModified = file.lastModified()
+            if (length <= 0L) return@forEach // sumiu no meio da sincronização
+            val stored = row.checksumSha256
+            if (stored != null && row.sizeBytes == length && row.modificationDate == lastModified) {
+                library?.rememberHash(file, length, lastModified, stored)
+                return@forEach
+            }
+            val hash = checksumOf(file) ?: return@forEach
+            lutDao.updateFileChecksum(row.id, hash, length, lastModified)
         }
     }
 
@@ -368,6 +419,22 @@ class LutRepositoryImpl @Inject constructor(
             val stem = noExt.trimEnd('.', ' ')
             if (stem.isBlank()) return fallback
             return stem.take(MAX_NAME_LENGTH - ".cube".length) + ".cube"
+        }
+
+        /** SHA-256 hex minúsculo do arquivo (mesmo formato do Link); "" se não puder ser lido. */
+        internal fun sha256Hex(file: File): String = try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            ""
         }
 
         /** "Cine_Vibrant.cube" -> "Cine Vibrant"; "pasta/Look_A.cube" -> "pasta / Look A". */

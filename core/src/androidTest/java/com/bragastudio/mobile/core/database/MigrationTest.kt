@@ -11,9 +11,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Valida as migrações do Room 1 → 2 → 3 → 4 contra os schemas exportados em
- * core/schemas/.../BdsmDatabase/ (1.json a 4.json; o 4.json é gerado pelo build do Room e
- * deve ser commitado).
+ * Valida as migrações do Room 1 → 2 → 3 → 4 → 5 contra os schemas exportados em
+ * core/schemas/.../BdsmDatabase/ (1.json a 5.json; 4.json e 5.json são gerados pelo build do
+ * Room e devem ser commitados).
  *
  * Os JSONs 1.json e 2.json foram derivados do 3.json + SQL das migrações, já que
  * o Room só exporta o schema corrente; eles são fixtures de teste e não devem ser
@@ -116,6 +116,67 @@ class MigrationTest {
         db.close()
     }
 
+    // ---- 4 -> 5 -------------------------------------------------------------
+
+    @Test
+    fun migracao4Para5_adicionaColunasDeLut_preservandoGravacoesELuts() {
+        helper.createDatabase("migracao-4-5", 4).apply {
+            insertRecordingV2(this, "rec-005")
+            execSQL("UPDATE recording_table SET isFavorite = 1, contentUri = 'content://pasta/rec-005' WHERE id = 'rec-005'")
+            insertLut(this, id = "lut-x", filePath = "/luts/x.cube", isActive = 1, modificationDate = 5L)
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate("migracao-4-5", 5, true, BdsmDatabase.MIGRATION_4_5)
+        try {
+            // Gravação antiga: dados intactos e as quatro colunas novas nascem NULL ("sem LUT marcada").
+            db.query(
+                "SELECT isFavorite, contentUri, lutRelativePath, lutSha256, lutName, lutIntensity " +
+                    "FROM recording_table WHERE id = 'rec-005'",
+            ).use { c ->
+                assertTrue("recording rec-005 deve existir após a migração", c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+                assertEquals("content://pasta/rec-005", c.getString(1))
+                for (i in 2..5) assertTrue("coluna nova ${c.getColumnName(i)} deve nascer NULL", c.isNull(i))
+            }
+
+            // As colunas aceitam o registro de uma LUT (REAL na intensidade).
+            db.execSQL(
+                "UPDATE recording_table SET lutRelativePath = ?, lutSha256 = ?, lutName = ?, lutIntensity = ? WHERE id = 'rec-005'",
+                arrayOf<Any?>("cinema/look.cube", "ab".repeat(32), "cinema / look", 0.75),
+            )
+            db.query("SELECT lutRelativePath, lutSha256, lutName, lutIntensity FROM recording_table WHERE id = 'rec-005'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("cinema/look.cube", c.getString(0))
+                assertEquals("ab".repeat(32), c.getString(1))
+                assertEquals("cinema / look", c.getString(2))
+                assertEquals(0.75f, c.getFloat(3), 0.0001f)
+            }
+
+            // lut_table não é tocada pela migração.
+            db.query("SELECT isActive FROM lut_table WHERE id = 'lut-x'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+            }
+            assertIndexExists(db, "index_lut_table_filePath")
+            assertIndexExists(db, "index_recording_table_filePath")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun migracao1Para5_rodaCadeiaCompleta() {
+        helper.createDatabase("migracao-1-5", 1).close()
+        val db = helper.runMigrationsAndValidate("migracao-1-5", 5, true, *BdsmDatabase.ALL_MIGRATIONS)
+        try {
+            assertColumnExists(db, "recording_table", "lutRelativePath")
+            assertColumnExists(db, "recording_table", "lutIntensity")
+        } finally {
+            db.close()
+        }
+    }
+
     // ---- 1 -> 2 -> 3 --------------------------------------------------------
 
     @Test
@@ -129,7 +190,7 @@ class MigrationTest {
                     author, version, checksumSha256
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
-                arrayOf(
+                arrayOf<Any?>(
                     "lut-001", "velvia.json", "Velvia", null,
                     "/storage/emulated/0/BSM/LUTs/velvia.json", "CUBE", 4096L,
                     1_723_000_000_000L, 1_723_000_000_000L, 1L, 0L,
@@ -167,7 +228,7 @@ class MigrationTest {
                 createdAt, isFavorite, status, projectTag
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent(),
-            arrayOf(
+            arrayOf<Any?>(
                 id,
                 "grabacao_$id.mp4",
                 "/storage/emulated/0/Movies/BSM/grabacao_$id.mp4",
@@ -214,7 +275,7 @@ class MigrationTest {
                 author, version, checksumSha256
             ) VALUES (?, ?, ?, NULL, ?, '3D LUT', 10, 1, ?, ?, 0, NULL, NULL, NULL, NULL)
             """.trimIndent(),
-            arrayOf(id, "$id.cube", id, filePath, modificationDate, isActive.toLong()),
+            arrayOf<Any?>(id, "$id.cube", id, filePath, modificationDate, isActive.toLong()),
         )
     }
 

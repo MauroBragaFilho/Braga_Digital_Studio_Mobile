@@ -56,8 +56,8 @@ class LinkTelemetryAndMediaTest {
     // ---- M52: tally pelo WebSocket ---------------------------------------------------------------
 
     private fun deps(telemetry: LinkTelemetry) = LinkModuleDeps(
-        auth = mockk(), deviceInfo = mockk(), media = mockk(), luts = mockk(), notifier = mockk(),
-        telemetry = telemetry, currentState = { LinkState() }, wsClients = MutableStateFlow(0),
+        auth = mockk(), deviceInfo = mockk(), media = mockk(), luts = mockk(), lutValidator = mockk(),
+        notifier = mockk(), telemetry = telemetry, currentState = { LinkState() }, wsClients = MutableStateFlow(0),
     )
 
     @Test

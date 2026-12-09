@@ -62,6 +62,8 @@ internal class RecordingSession(
     val inputSurface: Surface,
     val gate: MuxerGate,
     val rebaser: TimelineRebaser,
+    /** LUT ligada no monitor no início do take (R3, só metadado); null = nenhuma. */
+    val lut: RecordedLut? = null,
 ) {
     private val codecsReleased = AtomicBoolean(false)
 
@@ -192,7 +194,13 @@ class RecordManager @Inject constructor(
     // PREPARE
     // ---------------------------------------------------------------------------------------
 
-    suspend fun prepareRecording(directoryUri: String, videoSettings: VideoSettings, portraitFrame: Boolean = false): Surface? = prepareRecordingInternal(directoryUri, videoSettings, hdrMode = false, portraitFrame = portraitFrame)
+    /** @param lut retrato da LUT do monitor no início do take (R3), gravado só como metadado no Room. */
+    suspend fun prepareRecording(
+        directoryUri: String,
+        videoSettings: VideoSettings,
+        portraitFrame: Boolean = false,
+        lut: RecordedLut? = null,
+    ): Surface? = prepareRecordingInternal(directoryUri, videoSettings, hdrMode = false, portraitFrame = portraitFrame, lut = lut)
 
     /**
      * Prepara a gravação em HDR real (10-bit HEVC Main10 / BT.2020 HLG) pelo caminho direto
@@ -200,13 +208,18 @@ class RecordManager @Inject constructor(
      * CaptureDevice.setCameraHdrSurface(…) — NÃO passa pelo GL, portanto o arquivo não
      * carrega LUT/False Color/Zebra. Devolve null se o aparelho não tem encoder Main10.
      */
-    suspend fun prepareHdrRecording(directoryUri: String, videoSettings: VideoSettings): Surface? = prepareRecordingInternal(directoryUri, videoSettings, hdrMode = true)
+    suspend fun prepareHdrRecording(
+        directoryUri: String,
+        videoSettings: VideoSettings,
+        lut: RecordedLut? = null,
+    ): Surface? = prepareRecordingInternal(directoryUri, videoSettings, hdrMode = true, lut = lut)
 
     private suspend fun prepareRecordingInternal(
         directoryUri: String,
         videoSettings: VideoSettings,
         hdrMode: Boolean,
         portraitFrame: Boolean = false,
+        lut: RecordedLut? = null,
     ): Surface? = withContext(Dispatchers.IO) {
         opMutex.withLock {
             if (!machine.tryBeginPrepare()) {
@@ -357,6 +370,7 @@ class RecordManager @Inject constructor(
                     inputSurface = surface,
                     gate = gate,
                     rebaser = rebaser,
+                    lut = lut,
                 )
                 surface
             } catch (e: Throwable) {
@@ -511,6 +525,10 @@ class RecordManager @Inject constructor(
                             isFavorite = false,
                             status = "IN_PROGRESS",
                             projectTag = null,
+                            lutRelativePath = s.lut?.relativePath,
+                            lutSha256 = s.lut?.sha256,
+                            lutName = s.lut?.name,
+                            lutIntensity = s.lut?.intensity,
                         ),
                     )
                 } catch (e: Exception) {

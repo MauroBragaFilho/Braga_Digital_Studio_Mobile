@@ -315,6 +315,9 @@ class MediaGraph @Inject constructor(
 
     @Volatile private var currentActiveLut: com.bragastudio.mobile.core.model.Lut? = null
 
+    /** `lut_intensity` atual, para o retrato da LUT no início do take (R3). */
+    @Volatile private var currentLutIntensity = 1f
+
     private var stateObserverJob: Job? = null
     private var sourceLossJob: Job? = null
 
@@ -722,6 +725,15 @@ class MediaGraph @Inject constructor(
             videoSettings.codec == "H.265" &&
             captureDevice.supportsTrueHdr
 
+        // R3: retrato da LUT do monitor no INÍCIO do take, gravado só como metadado no Room (o arquivo
+        // nunca leva a LUT). LUT desligada → nada; trocas durante o REC não alteram o registro.
+        val recordedLut = RecordedLut.capture(
+            lut = currentActiveLut,
+            monitorEnabled = _isLutEnabled.value && isLutLoaded,
+            intensity = currentLutIntensity,
+            lutsRootPath = lutsRootPath(),
+        )
+
         // Quadro do take (SDR/GL): retrato ou paisagem conforme o conteúdo na orientação do aparelho
         // AGORA; fica fixo até o fim do arquivo (girar depois só gira o conteúdo, com barras).
         val (baseWidth, baseHeight) = ResolutionTable.recording(videoSettings.resolution)
@@ -729,14 +741,14 @@ class MediaGraph @Inject constructor(
         val portraitFrame = frameHeight > frameWidth
 
         var surface = if (hdrMode) {
-            recordManager.prepareHdrRecording(directoryUri, videoSettings)
+            recordManager.prepareHdrRecording(directoryUri, videoSettings, lut = recordedLut)
         } else {
-            recordManager.prepareRecording(directoryUri, videoSettings, portraitFrame)
+            recordManager.prepareRecording(directoryUri, videoSettings, portraitFrame, lut = recordedLut)
         }
         if (surface == null && hdrMode) {
             Log.w(TAG, "Sem encoder Main10 para HDR — gravando SDR via GL (fallback)")
             hdrMode = false
-            surface = recordManager.prepareRecording(directoryUri, videoSettings, portraitFrame)
+            surface = recordManager.prepareRecording(directoryUri, videoSettings, portraitFrame, lut = recordedLut)
         }
         if (surface == null) return // o RecordManager já reportou o motivo (ou ignorou o toque duplo)
 
@@ -748,7 +760,7 @@ class MediaGraph @Inject constructor(
                 captureDevice.setCameraHdrSurface(null)
                 hdrSurfaceAttached = false
                 recordManager.cancelPreparation()
-                val sdrSurface = recordManager.prepareRecording(directoryUri, videoSettings, portraitFrame) ?: return
+                val sdrSurface = recordManager.prepareRecording(directoryUri, videoSettings, portraitFrame, lut = recordedLut) ?: return
                 nativeRenderer.setRecordSurface(sdrSurface, frameWidth, frameHeight)
             }
         } else {
@@ -760,6 +772,17 @@ class MediaGraph @Inject constructor(
             // O RecordManager já liberou codecs/arquivo e reportou; só desfazemos o encaixe.
             detachRecordSurfaces()
         }
+    }
+
+    /**
+     * Raiz `luts/` como o Link a expõe (mesma regra do LutLibraryService), para o `relativePath` da LUT
+     * do take bater com `GET /api/luts`. Null se o armazenamento não estiver disponível.
+     */
+    private fun lutsRootPath(): String? = try {
+        java.io.File(context.getExternalFilesDir(null) ?: context.filesDir, "luts").absolutePath
+    } catch (e: Exception) {
+        Log.w(TAG, "Pasta de LUTs indisponível para o registro do take", e)
+        null
     }
 
     /** Desfaz o encaixe das surfaces de gravação (HDR da câmera e do GL). */
@@ -1250,6 +1273,7 @@ class MediaGraph @Inject constructor(
 
         // M45: intensidade da LUT vinda das configurações.
         collectGuarded("lutIntensity", settingsRepository.lutIntensity.distinctUntilChanged()) {
+            currentLutIntensity = it
             nativeRenderer.setLutIntensity(it)
         }
 
@@ -1312,7 +1336,13 @@ class MediaGraph @Inject constructor(
 
         // ✅ Coleta LUT ativa e aplica no motor nativo automaticamente
         collectGuarded("activeLut", lutRepository.getActiveLut()) { activeLut ->
+            val previous = currentActiveLut
             currentActiveLut = activeLut
+            // Mesma LUT, mesmo arquivo (ex.: só o checksum preenchido pela sincronização): não relê o .cube
+            // nem reenvia ao GL — essas escritas podem acontecer durante o REC.
+            if (activeLut != null && !LutReloadPolicy.needsReload(previous, activeLut, isLutLoaded)) {
+                return@collectGuarded
+            }
             if (activeLut != null) {
                 val lutData = loadLut(activeLut)
                 if (lutData != null) {
