@@ -20,6 +20,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
 
     implementation(project(":core-media"))
+    // tipos neutros das câmeras externas (propriedades, ações, estado do driver) para o painel do Monitor
+    implementation(project(":camera-api"))
     implementation(project(":core-capture"))
     // PreviewViewModel/HudLogic usam LinkTelemetry e TallyState (core-network). SonyCameraStatus vive em :core.
     implementation(project(":core-network"))

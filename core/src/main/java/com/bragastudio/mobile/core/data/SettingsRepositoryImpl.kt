@@ -152,8 +152,8 @@ class SettingsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun setVideoSource(source: String) {
-        // "SONY" com o recurso desligado não é gravado (a escolha anterior do usuário é mantida).
-        if (source.equals(VideoSources.SONY, ignoreCase = true) && !VideoSources.sonyWifiEnabled()) return
+        // "SONY"/"EXTERNAL" com o recurso desligado não são gravados (a escolha anterior do usuário é mantida).
+        if (!VideoSources.isSelectable(source)) return
         context.dataStore.edit { it[PreferencesKeys.VIDEO_SOURCE] = source }
     }
 

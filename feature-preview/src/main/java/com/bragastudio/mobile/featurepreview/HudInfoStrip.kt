@@ -499,6 +499,7 @@ private fun OverflowMenuButton(
                         title = "FONTE DE VÍDEO",
                         options = SourceOptions,
                         activeOption = videoSettings.videoSource,
+                        label = VideoSourceLabels::of,
                         onSelect = {
                             onSetCameraSource(it)
                             open = false
@@ -535,7 +536,7 @@ private fun OverflowMenuButton(
                             open = false
                             onNavigateToSettings()
                         }
-                        OverflowRow(Icons.Filled.Videocam, "Fonte de vídeo", videoSettings.videoSource) { page = "source" }
+                        OverflowRow(Icons.Filled.Videocam, "Fonte de vídeo", VideoSourceLabels.of(videoSettings.videoSource)) { page = "source" }
                         OverflowRow(Icons.Filled.Mic, "Microfone", selectedAudioDeviceName.take(14).ifBlank { "Mic" }) { page = "mic" }
                         if (currentLens?.hasTorch == true) {
                             OverflowRow(

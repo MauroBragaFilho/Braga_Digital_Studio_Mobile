@@ -137,6 +137,7 @@ fun SimpleListPopover(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    label: (String) -> String = { it },
 ) {
     Column(
         modifier = modifier
@@ -167,7 +168,7 @@ fun SimpleListPopover(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        option,
+                        label(option),
                         color = if (isSelected) ModernHudTheme.accent else Color.White,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         fontSize = 13.sp,

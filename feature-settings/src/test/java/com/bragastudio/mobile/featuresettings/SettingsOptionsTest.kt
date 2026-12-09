@@ -66,14 +66,22 @@ class SettingsOptionsTest {
     @Test
     fun videoSource_sonyIsHiddenAndFallsBackWhenWifiSourceIsDisabled() {
         // Seletor de Ajustes > Câmera: sem a Sony quando o recurso está desligado (padrão do build).
-        assertEquals(listOf(VideoSourceOption.CAMERA, VideoSourceOption.USB), VideoSourceOption.available(sonyEnabled = false))
-        assertEquals(listOf(VideoSourceOption.CAMERA, VideoSourceOption.USB), VideoSourceOption.available())
+        assertEquals(listOf(VideoSourceOption.CAMERA, VideoSourceOption.USB), VideoSourceOption.available(sonyEnabled = false, externalEnabled = false))
+        assertEquals(listOf(VideoSourceOption.CAMERA, VideoSourceOption.USB, VideoSourceOption.EXTERNAL), VideoSourceOption.available())
         assertEquals(VideoSourceOption.entries.toList(), VideoSourceOption.available(sonyEnabled = true))
         // Configuração persistida "SONY" cai na câmera do celular, sem apagar o valor salvo.
         assertEquals(VideoSourceOption.CAMERA, VideoSourceOption.fromPersisted("SONY", sonyEnabled = false))
         assertEquals(VideoSourceOption.CAMERA, VideoSourceOption.fromPersisted("SONY"))
         assertEquals(VideoSourceOption.SONY, VideoSourceOption.fromPersisted("SONY", sonyEnabled = true))
         assertEquals(VideoSourceOption.USB, VideoSourceOption.fromPersisted("USB", sonyEnabled = false))
+    }
+
+    @Test
+    fun videoSource_externalUsbFollowsItsFlag() {
+        assertEquals("EXTERNAL", VideoSourceOption.EXTERNAL.persisted)
+        assertEquals(VideoSourceOption.EXTERNAL, VideoSourceOption.fromPersisted("EXTERNAL", externalEnabled = true))
+        assertEquals(VideoSourceOption.CAMERA, VideoSourceOption.fromPersisted("EXTERNAL", externalEnabled = false))
+        assertEquals(listOf(VideoSourceOption.CAMERA, VideoSourceOption.USB, VideoSourceOption.SONY), VideoSourceOption.available(sonyEnabled = true, externalEnabled = false))
     }
 
     @Test

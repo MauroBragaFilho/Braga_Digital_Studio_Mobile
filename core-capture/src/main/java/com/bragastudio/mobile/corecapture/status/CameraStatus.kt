@@ -17,14 +17,19 @@ sealed interface CameraStatus {
     data class Ready(val source: CameraSource, val badge: String) : CameraStatus
 }
 
-enum class CameraSource { CAMERA, USB, SONY }
+enum class CameraSource { CAMERA, USB, SONY, EXTERNAL }
 
 /** Regras puras (testadas em JVM) que transformam o que foi sondado em [CameraStatus]. */
 object CameraStatusLogic {
-    /** "SONY" só vale com a fonte Sony Wi-Fi ligada (flag); senão a Home trata como câmera do celular. */
-    fun source(raw: String?, sonyEnabled: Boolean = VideoSources.sonyWifiEnabled()): CameraSource = when (VideoSources.normalize(raw, sonyEnabled)) {
+    /** "SONY"/"EXTERNAL" só valem com o recurso ligado (flags); senão a Home trata como câmera do celular. */
+    fun source(
+        raw: String?,
+        sonyEnabled: Boolean = VideoSources.sonyWifiEnabled(),
+        externalEnabled: Boolean = VideoSources.externalUsbEnabled(),
+    ): CameraSource = when (VideoSources.normalize(raw, sonyEnabled, externalEnabled)) {
         VideoSources.USB -> CameraSource.USB
         VideoSources.SONY -> CameraSource.SONY
+        VideoSources.EXTERNAL -> CameraSource.EXTERNAL
         else -> CameraSource.CAMERA
     }
 
@@ -32,8 +37,9 @@ object CameraStatusLogic {
     fun badge(resolution: String, fps: Int): String = "$resolution • $fps FPS"
 
     /**
-     * USB exige um dispositivo de vídeo conectado; Sony Wi-Fi não é detectável sem custo (mostra só a
-     * fonte configurada); a câmera do celular exige permissão e ao menos uma câmera.
+     * USB exige um dispositivo de vídeo conectado; Sony Wi-Fi e a câmera digital por USB (PTP) não são
+     * sondadas sem abrir a conexão (mostra só a fonte configurada); a câmera do celular exige permissão e
+     * ao menos uma câmera.
      */
     fun resolve(
         source: CameraSource,
@@ -44,7 +50,7 @@ object CameraStatusLogic {
     ): CameraStatus = when (source) {
         CameraSource.USB -> if (usbVideoDevices > 0) CameraStatus.Ready(source, badge) else CameraStatus.Unavailable
 
-        CameraSource.SONY -> CameraStatus.Ready(source, badge)
+        CameraSource.SONY, CameraSource.EXTERNAL -> CameraStatus.Ready(source, badge)
 
         CameraSource.CAMERA -> when {
             !hasCameraPermission -> CameraStatus.NoPermission

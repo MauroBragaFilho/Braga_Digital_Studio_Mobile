@@ -115,6 +115,9 @@ fun CameraHUDOverlay(
     onSetBitrate: (Int) -> Unit = {},
     onSetCodec: (String) -> Unit = {},
     onSelectAudioDevice: (android.media.AudioDeviceInfo) -> Unit = {},
+    // Chip da câmera digital por USB (fonte "EXTERNAL"), desenhado logo abaixo da faixa como o da Sony
+    // Wi-Fi. Recebe a altura máxima do painel e o posicionamento. Null = fonte não ativa.
+    externalCameraChip: (@Composable (maxPanelHeight: androidx.compose.ui.unit.Dp, modifier: Modifier) -> Unit)? = null,
     // Controle remoto da Sony via Wi-Fi: só usado quando a FONTE ativa é "SONY";
     // nas demais fontes esses params ficam com os defaults e o chip não aparece.
     isSonyActive: Boolean = false,
@@ -268,8 +271,9 @@ fun CameraHUDOverlay(
                         .onGloballyPositioned { stripHeightPx = it.size.height }
                         .onAnyPress(onInteraction),
                     exposureTiles = {
-                        // Fonte USB (capturadora genérica) não expõe ISO/obturador/WB/foco.
-                        if (videoSettings.videoSource != "USB") {
+                        // Fonte USB (capturadora genérica) não expõe ISO/obturador/WB/foco; a câmera digital por
+                        // USB tem os seus no próprio painel (chip abaixo da faixa).
+                        if (!VideoSourceLabels.isExternalFeed(videoSettings.videoSource)) {
                             ExposureTiles(
                                 isSonyActive = isSonyActive,
                                 sonyTelemetry = sonyTelemetry,
@@ -411,6 +415,15 @@ fun CameraHUDOverlay(
 
             // M30: chip de status da Sony (conexão/bateria/cartão) + botão de disparo, logo
             // abaixo da faixa. Só com a fonte "SONY" ativa e a interface visível.
+            if (externalCameraChip != null && isHudVisible) {
+                externalCameraChip(
+                    (availableHeight - stripHeight - 24.dp).coerceAtLeast(160.dp),
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = stripHeight + 4.dp, end = 12.dp),
+                )
+            }
+
             if (isSonyActive && isHudVisible) {
                 SonyStatusChip(
                     telemetry = sonyTelemetry,

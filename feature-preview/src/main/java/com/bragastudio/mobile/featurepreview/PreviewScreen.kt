@@ -34,6 +34,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bragastudio.mobile.common.ui.theme.BdsmDarkSurfaceTheme
+import com.bragastudio.mobile.core.domain.VideoSources
 import com.bragastudio.mobile.corecapture.domain.CaptureState
 
 @Composable
@@ -42,6 +43,7 @@ fun PreviewScreen(
     onNavigateToSettings: () -> Unit = {},
     onNavigateToLuts: () -> Unit = {},
     onNavigateHome: () -> Unit = {},
+    externalCameraViewModel: ExternalCameraViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
 
@@ -79,6 +81,8 @@ fun PreviewScreen(
     val isFocusPeakingEnabled by viewModel.isFocusPeakingEnabled.collectAsStateWithLifecycle()
     val captureState by viewModel.captureState.collectAsStateWithLifecycle()
     val usbStatus by viewModel.usbStatus.collectAsStateWithLifecycle()
+    val externalStatus by externalCameraViewModel.status.collectAsStateWithLifecycle()
+    val isExternalSource = videoSettings.videoSource == VideoSources.EXTERNAL
     // Zoom/pan mudam a cada evento do gesto de pinça: guardamos o State e só o lemos dentro do
     // gesto e do ZoomControlHost, para a raiz não recompor durante o pinch.
     val zoomFactorState = viewModel.zoomFactor.collectAsStateWithLifecycle()
@@ -285,7 +289,7 @@ fun PreviewScreen(
                         // Trigger recomposition on displayRotation change
                         val rot = displayRotation
                         if (textureView.isAvailable) {
-                            fixTextureViewAspectRatio(textureView, viewModel.sensorOrientation, videoSettings.videoSource == "USB", rot)
+                            fixTextureViewAspectRatio(textureView, viewModel.sensorOrientation, VideoSourceLabels.isExternalFeed(videoSettings.videoSource), rot)
                         }
                     },
                     modifier = Modifier
@@ -307,8 +311,18 @@ fun PreviewScreen(
                     }
                 }
 
+                // Câmera digital por USB: procurando, conectando ou falha (com o motivo e "Tentar novamente").
+                if (isExternalSource) {
+                    ExternalCameraMessages.overlay(externalStatus, captureState)?.let { overlay ->
+                        ExternalCameraOverlay(overlay) {
+                            externalCameraViewModel.retry()
+                            if (captureState == CaptureState.ERROR) viewModel.retryCamera()
+                        }
+                    }
+                }
+
                 // Camera Error Overlay
-                if (captureState == CaptureState.ERROR) {
+                if (captureState == CaptureState.ERROR && !isExternalSource) {
                     // Fonte USB: mesmos três textos, trocados por mensagens da placa de captura (sem mudar o layout).
                     val usbError = if (videoSettings.videoSource == "USB") UsbSourceMessages.error(usbStatus) else null
                     Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)), contentAlignment = Alignment.Center) {
@@ -370,6 +384,11 @@ fun PreviewScreen(
                     onSelectLut = { lutId -> viewModel.setActiveLut(lutId) },
                     onSetAspectRatio = { ratio -> viewModel.setAspectRatio(ratio) },
                     onSetGrid = { grid -> viewModel.setGrid(grid) },
+                    externalCameraChip = if (isExternalSource) {
+                        { maxHeight, chipModifier -> ExternalCameraChip(externalCameraViewModel, maxHeight, chipModifier) }
+                    } else {
+                        null
+                    },
                     onSetCameraSource = { source ->
                         if (source == "SONY") requestSonySourceSwitch() else viewModel.setCameraSource(source)
                     },

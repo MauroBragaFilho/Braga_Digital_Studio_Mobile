@@ -169,6 +169,8 @@ dependencies {
     implementation(project(":feature-preview"))
     implementation(project(":feature-settings"))
     implementation(project(":core-network"))
+    implementation(project(":camera-api"))
+    implementation(project(":camera-driver-sony"))
 
     androidTestImplementation(libs.androidx.ui.test.junit4)
     debugImplementation(libs.androidx.ui.tooling)

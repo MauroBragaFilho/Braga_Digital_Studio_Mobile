@@ -69,6 +69,12 @@ interface CaptureDevice {
     // neutros para as fontes que não são a câmera nativa.
     // ------------------------------------------------------------------
 
+    /**
+     * A fonte desenha na Surface de entrada com canvas (produtor de CPU) e fica presa a ela depois do
+     * [stop]: quem trocar de fonte precisa recriar a Surface antes de entregá-la a outro dispositivo.
+     */
+    val holdsInputSurfaceAfterStop: Boolean get() = false
+
     /** FPS que a câmera realmente entrega (após validar faixa de AE e duração mínima de quadro); 0 = desconhecido. */
     val effectiveFps: StateFlow<Int> get() = ALWAYS_ZERO
 

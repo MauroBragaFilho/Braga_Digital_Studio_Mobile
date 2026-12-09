@@ -124,6 +124,49 @@ class NativeRenderer @Inject constructor() {
         if (!posted) cont.resume(null)
     }
 
+    /**
+     * Solta a Surface de entrada da câmera (e a SurfaceTexture) para que o próximo [prepareRenderer] crie
+     * outra. Necessário depois de uma fonte que desenha com canvas: o produtor de CPU segue conectado à
+     * Surface até ela ser liberada, e a Camera2/UVC não conseguiriam se conectar a ela.
+     */
+    suspend fun resetCameraSurface() {
+        val handler = renderHandler
+        if (handler == null) {
+            releaseCameraSurface()
+            return
+        }
+        suspendCancellableCoroutine { cont ->
+            val posted = handler.post {
+                releaseCameraSurface()
+                cont.resume(Unit)
+            }
+            if (!posted) {
+                releaseCameraSurface()
+                cont.resume(Unit)
+            }
+        }
+    }
+
+    private fun releaseCameraSurface() {
+        surfaceTexture?.let {
+            try {
+                it.setOnFrameAvailableListener(null)
+                it.release()
+            } catch (e: Exception) {
+                android.util.Log.e("NativeRenderer", "Erro ao liberar SurfaceTexture", e)
+            }
+        }
+        surfaceTexture = null
+        cameraSurface?.let {
+            try {
+                it.release()
+            } catch (e: Exception) {
+                android.util.Log.e("NativeRenderer", "Erro ao liberar Surface da câmera", e)
+            }
+        }
+        cameraSurface = null
+    }
+
     fun clearPreviewSurface() {
         renderHandler?.post {
             val ptr = nativePtr
@@ -534,24 +577,7 @@ class NativeRenderer @Inject constructor() {
             nativeDestroy(ptr)
         }
 
-        surfaceTexture?.let {
-            try {
-                it.setOnFrameAvailableListener(null)
-                it.release()
-            } catch (e: Exception) {
-                android.util.Log.e("NativeRenderer", "Erro ao liberar SurfaceTexture", e)
-            }
-        }
-        surfaceTexture = null
-
-        cameraSurface?.let {
-            try {
-                it.release()
-            } catch (e: Exception) {
-                android.util.Log.e("NativeRenderer", "Erro ao liberar Surface da câmera", e)
-            }
-        }
-        cameraSurface = null
+        releaseCameraSurface()
     }
 
     private external fun nativeCreate(): Long

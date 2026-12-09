@@ -64,13 +64,14 @@ enum class Codec(override val persisted: String, override val label: String) : P
 }
 
 /**
- * Fonte de vídeo. Persistido como "Camera" | "USB" | "SONY". [SONY] só é oferecida com a fonte Sony
- * Wi-Fi ligada (`CaptureFeatureFlags`); a câmera Sony entra como fonte de vídeo pela placa HDMI-USB
- * ([USB], UVC).
+ * Fonte de vídeo. Persistido como "Camera" | "USB" | "EXTERNAL" | "SONY". [EXTERNAL] (câmera digital por
+ * USB com driver, ex.: Sony no modo PC Remote) e [SONY] (Wi-Fi) só são oferecidas com o recurso ligado
+ * (`CaptureFeatureFlags`).
  */
 enum class VideoSourceOption(override val persisted: String, override val label: String) : PersistedOption {
     CAMERA("Camera", "Câmera do celular"),
     USB("USB", "Câmera USB (UVC)"),
+    EXTERNAL("EXTERNAL", "Câmera digital por USB (PTP)"),
     SONY("SONY", "Sony (Wi-Fi)"),
     ;
 
@@ -78,14 +79,21 @@ enum class VideoSourceOption(override val persisted: String, override val label:
         val DEFAULT = CAMERA
         fun fromPersistedOrNull(raw: String?): VideoSourceOption? = parseOption(values(), raw)
 
-        /** "SONY" com o recurso desligado cai na câmera do celular (o valor salvo não é apagado). */
-        fun fromPersisted(raw: String?, sonyEnabled: Boolean = VideoSources.sonyWifiEnabled()): VideoSourceOption {
+        /** "SONY"/"EXTERNAL" com o recurso desligado caem na câmera do celular (o valor salvo não é apagado). */
+        fun fromPersisted(
+            raw: String?,
+            sonyEnabled: Boolean = VideoSources.sonyWifiEnabled(),
+            externalEnabled: Boolean = VideoSources.externalUsbEnabled(),
+        ): VideoSourceOption {
             val option = fromPersistedOrNull(raw) ?: DEFAULT
-            return if (option == SONY && !sonyEnabled) DEFAULT else option
+            return if (option in available(sonyEnabled, externalEnabled)) option else DEFAULT
         }
 
         /** Opções que o seletor de Ajustes > Câmera oferece. */
-        fun available(sonyEnabled: Boolean = VideoSources.sonyWifiEnabled()): List<VideoSourceOption> = entries.filter { it != SONY || sonyEnabled }
+        fun available(
+            sonyEnabled: Boolean = VideoSources.sonyWifiEnabled(),
+            externalEnabled: Boolean = VideoSources.externalUsbEnabled(),
+        ): List<VideoSourceOption> = entries.filter { (it != SONY || sonyEnabled) && (it != EXTERNAL || externalEnabled) }
     }
 }
 

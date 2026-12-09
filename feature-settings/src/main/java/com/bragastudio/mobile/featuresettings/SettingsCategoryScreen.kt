@@ -158,13 +158,20 @@ fun SettingsCategoryScreen(
     }
     if (showSourceDialog) {
         val usbSourceHint = stringResource(R.string.settings_source_usb_hint)
+        val externalSourceHint = stringResource(R.string.settings_source_external_hint)
         ChoiceDialog(
             stringResource(R.string.settings_dialog_source), VideoSourceOption.available(), video.videoSource, { it.label },
             {
                 viewModel.setVideoSource(it)
                 showSourceDialog = false
             }, { showSourceDialog = false },
-            description = { if (it == VideoSourceOption.USB) usbSourceHint else null },
+            description = {
+                when (it) {
+                    VideoSourceOption.USB -> usbSourceHint
+                    VideoSourceOption.EXTERNAL -> externalSourceHint
+                    else -> null
+                }
+            },
         )
     }
     if (showFpsDialog) {

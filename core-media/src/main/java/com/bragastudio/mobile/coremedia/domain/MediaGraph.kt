@@ -13,7 +13,6 @@ import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.bragastudio.mobile.core.domain.BspSettings
 import com.bragastudio.mobile.core.domain.VideoSettings
-import com.bragastudio.mobile.core.domain.VideoSources
 import com.bragastudio.mobile.corecapture.domain.AudioCaptureService
 import com.bragastudio.mobile.corecapture.domain.AudioSink
 import com.bragastudio.mobile.corecapture.domain.CameraInfoModel
@@ -92,6 +91,7 @@ class MediaGraph @Inject constructor(
     private val linkTelemetry: LinkTelemetry,
     private val audioManagerService: AudioManagerService,
     private val audioCaptureService: AudioCaptureService,
+    private val videoSourceRegistry: com.bragastudio.mobile.coremedia.external.VideoSourceRegistry,
 ) {
     private companion object {
         const val TAG = "MediaGraph"
@@ -1018,13 +1018,15 @@ class MediaGraph @Inject constructor(
             RecState.Preparing -> stopRecording()
             else -> Unit
         }
-        captureDevice.stop()
-        // normalize: "SONY" com o recurso desligado (flag) cai na câmera do celular, nunca na Sony.
-        captureDevice = when (VideoSources.normalize(settings.videoSource)) {
-            VideoSources.USB -> uvcCaptureDevice
-            VideoSources.SONY -> sonyRemoteCaptureDevice
-            else -> camera2Device
-        }
+        val previous = captureDevice
+        previous.stop()
+        // O registro normaliza: "SONY"/"EXTERNAL" com o recurso desligado (flag) caem na câmera do celular.
+        val next = videoSourceRegistry.deviceFor(settings.videoSource)
+        // Fonte que desenha com canvas: a Surface de entrada fica presa ao produtor dela (saindo), e o
+        // produtor anterior pode ainda não ter se desconectado (entrando). O próximo prepareRenderer cria
+        // uma Surface nova.
+        if (previous.holdsInputSurfaceAfterStop || next.holdsInputSurfaceAfterStop) nativeRenderer.resetCameraSurface()
+        captureDevice = next
         activeLensLabel = null
         _activeDeviceId.value = captureDevice.deviceId
         // Ao trocar de fonte: torch sempre desligado no sensor novo e
@@ -1242,11 +1244,7 @@ class MediaGraph @Inject constructor(
     private fun publishCaptureInfo() {
         try {
             val settings = currentVideoSettings
-            val source = when (settings.videoSource) {
-                "USB" -> "USB"
-                "SONY" -> "Sony"
-                else -> "Câmera"
-            }
+            val source = videoSourceRegistry.label(settings.videoSource)
             val lens = activeLensLabel
                 ?: activeLenses.value.singleOrNull()?.name
                 ?: captureDevice.deviceName

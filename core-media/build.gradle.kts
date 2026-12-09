@@ -42,6 +42,10 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
 
     implementation(project(":core-capture"))
+    // câmeras externas por USB: contrato neutro (exposto à UI) e host USB genérico; drivers de marca
+    // entram pelo :app via @IntoSet, nunca aqui
+    api(project(":camera-api"))
+    implementation(project(":camera-usb"))
     implementation(project(":core"))
     // Ainda necessário: MediaGraph usa LinkTelemetry e LutRepositoryImpl usa LutLibraryService (core-network).
     // O tipo SonyCameraStatus já foi movido para :core (core.model) e não exige mais essa dependência.
