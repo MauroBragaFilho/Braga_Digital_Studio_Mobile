@@ -47,11 +47,11 @@ class BspSenderTest {
         return p
     }
 
-    private fun enqueueFrame(vararg packets: ByteArray, key: Boolean = false) {
+    private fun enqueueFrame(vararg packets: ByteArray, key: Boolean = false, wake: Boolean = true) {
         videoQueue.beginFrame(key)
         packets.forEach { videoQueue.send(it, it.size) }
         videoQueue.endFrame(System.nanoTime(), frameNs)
-        sender.wake()
+        if (wake) sender.wake()
     }
 
     private fun receiveOne(): ByteArray {
@@ -199,8 +199,10 @@ class BspSenderTest {
     @Test
     fun audioPacketsAreSentImmediatelyEvenWithVideoPending() {
         sender.addTarget(target())
-        // vídeo grande em pacing + um pacote de áudio logo depois
-        enqueueFrame(*(1..30).map { rtp(it, 0x11) }.toTypedArray())
+        // vídeo grande em pacing + um pacote de áudio logo depois. A thread de envio só acorda
+        // com os dois na fila: acordar antes deixava o vídeo sair na frente do áudio num runner
+        // lento (CI de 09/12/2026), e o teste dependia da velocidade da máquina.
+        enqueueFrame(*(1..30).map { rtp(it, 0x11) }.toTypedArray(), wake = false)
         audioQueue.beginFrame(true)
         val audio = rtp(77, 0x99, 60)
         audioQueue.send(audio, audio.size)
