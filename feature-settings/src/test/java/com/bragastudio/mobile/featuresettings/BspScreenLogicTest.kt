@@ -94,8 +94,9 @@ class BspScreenLogicTest {
     }
 
     @Test
-    fun qualityOptionsAreAutomaticThenTenToTwentyFiveMbps() {
-        assertEquals(listOf(BSP_BITRATE_AUTO, 10, 15, 20, 25), BspScreenLogic.bitrateOptions)
+    fun qualityOptionsAreAutomaticThenTenToFiftyMbps() {
+        // 35 e 50 são para LAN 5 GHz/6E; o automático segue primeiro e inalterado
+        assertEquals(listOf(BSP_BITRATE_AUTO, 10, 15, 20, 25, 35, 50), BspScreenLogic.bitrateOptions)
     }
 
     @Test

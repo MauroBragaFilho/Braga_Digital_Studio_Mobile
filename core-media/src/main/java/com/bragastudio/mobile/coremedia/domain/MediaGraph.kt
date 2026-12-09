@@ -411,12 +411,52 @@ class MediaGraph @Inject constructor(
         bspLifecycleMutex.withLock { stopBspLocked() }
     }
 
-    /** Para e sobe de novo sob a MESMA trava (nenhum outro coletor entra no meio). */
-    private suspend fun restartBsp(settings: BspSettings, reason: String) {
+    /** Para e sobe de novo; a trava do ciclo de vida JÁ está tomada (nenhum outro coletor entra no meio). */
+    private suspend fun restartBspLocked(settings: BspSettings, reason: String) {
+        Log.i(TAG, "Reiniciando o BSP: $reason")
+        if (bspManager.isBspActive.value) stopBspLocked()
+        startBspLocked(settings)
+    }
+
+    /**
+     * Reinício interno (fps, receptor sem HEVC): toma a trava e usa as preferências MAIS NOVAS, lidas já
+     * com ela (o usuário pode ter trocado o máximo no meio). Se a fonte parou enquanto esperava a trava
+     * (o usuário desligou o BSP), não faz nada: não religa com preferências velhas.
+     */
+    private suspend fun restartBspInternal(reason: String) {
         bspLifecycleMutex.withLock {
-            Log.i(TAG, "Reiniciando o BSP: $reason")
-            if (bspManager.isBspActive.value) stopBspLocked()
-            startBspLocked(settings)
+            val settings = bspStartSettings ?: return@withLock
+            if (!bspManager.isBspActive.value) return@withLock
+            restartBspLocked(settings, reason)
+        }
+    }
+
+    /**
+     * Aplica as preferências do BSP com a trava do ciclo de vida JÁ tomada: um reinício interno em
+     * andamento termina antes e esta decisão vê o estado depois dele (desligar não se perde, e o máximo
+     * novo não é sobrescrito pelo de antes). O nome e o codec reiniciam (encoder novo); o máximo vale na
+     * hora, salvo quando liga/desliga o teto de QP ou passa do que o nível do encoder comporta (0.4).
+     */
+    private suspend fun applyBspSettingsLocked(settings: BspSettings, codec: BspVideoCodec) {
+        val isBspActive = bspManager.isBspActive.value
+        when {
+            settings.isEnabled && !isBspActive -> startBspLocked(settings)
+
+            !settings.isEnabled -> if (isBspActive) stopBspLocked()
+
+            settings.cameraName != bspManager.activeSourceName -> restartBspLocked(settings, "nome da fonte")
+
+            codec != bspManager.requestedCodec -> restartBspLocked(settings, "codec ${codec.wire}")
+
+            // máximo que liga/desliga o teto de QP (35/50 Mbps) ou passa do nível do encoder (ex.: automático
+            // -> 50 Mbps no HEVC): só um encoder novo aplica
+            bspManager.maxBitrateNeedsRestart(settings.maxBitrateMbps) ->
+                restartBspLocked(settings, "máximo ${BspManager.maxBitrateLabel(settings.maxBitrateMbps)} pede outro encoder (QP ou nível)")
+
+            else -> {
+                bspStartSettings = settings
+                bspManager.setMaxBitrate(settings.maxBitrateMbps)
+            }
         }
     }
 
@@ -1321,27 +1361,13 @@ class MediaGraph @Inject constructor(
         // ✅ Coleta BSP Settings (modo servidor descobrível, v2): ligar anuncia `_bsp._tcp` e abre o controle.
         // O nome anunciado é o da fonte BSP (BspSettings.cameraName, independente do NDI); mudou com o BSP
         // ligado: reinicia a fonte.
-        // Trocar o codec também reinicia (encoder novo); o bitrate máximo vale na hora, sem reiniciar.
+        // Trocar o codec também reinicia (encoder novo); o bitrate máximo vale na hora, sem reiniciar, salvo
+        // quando liga/desliga o teto de QP ou passa do que o nível do encoder comporta (0.4).
         collectGuarded("bspSettings", settingsRepository.bspSettings) { settings ->
-            val name = settings.cameraName
             bspManager.allowPlainMedia = settings.allowPlainMedia
-            val isBspActive = bspManager.isBspActive.value
             val codec = BspVideoCodec.fromWire(settings.videoCodec) ?: BspVideoCodec.HEVC
             if (!settings.isEnabled || codec != bspManager.requestedCodec) bspManager.clearCodecFallback()
-            when {
-                settings.isEnabled && !isBspActive -> startBsp(settings)
-
-                !settings.isEnabled && isBspActive -> stopBsp()
-
-                settings.isEnabled && isBspActive && name != bspManager.activeSourceName -> restartBsp(settings, "nome da fonte")
-
-                settings.isEnabled && isBspActive && codec != bspManager.requestedCodec -> restartBsp(settings, "codec ${codec.wire}")
-
-                settings.isEnabled && isBspActive -> {
-                    bspStartSettings = settings
-                    bspManager.setMaxBitrate(settings.maxBitrateMbps)
-                }
-            }
+            bspLifecycleMutex.withLock { applyBspSettingsLocked(settings, codec) }
         }
 
         // fps da câmera trocado pelo usuário com o BSP ligado: espera a câmera assentar no fps novo
@@ -1356,20 +1382,19 @@ class MediaGraph @Inject constructor(
                     emit(it)
                 },
         ) { (configured, effective) ->
-            val settings = bspStartSettings ?: return@collectGuarded
+            if (bspStartSettings == null) return@collectGuarded
             if (!bspManager.isBspActive.value || configured == bspStartConfiguredFps) return@collectGuarded
             if (effective == bspManager.activeFps) {
                 // a câmera não mudou de fato (o HAL limitou): só registra a troca
                 bspStartConfiguredFps = configured
                 return@collectGuarded
             }
-            restartBsp(settings, "fps da câmera ${bspManager.activeFps} -> $effective")
+            restartBspInternal("fps da câmera ${bspManager.activeFps} -> $effective")
         }
 
         // Receptor que só aceita H.264 com o fluxo em HEVC: reinicia em H.264 (o BspManager guarda a escolha).
         collectGuarded("bspRestart", bspManager.restartRequests) { reason ->
-            val settings = bspStartSettings ?: return@collectGuarded
-            if (bspManager.isBspActive.value) restartBsp(settings, reason)
+            if (bspManager.isBspActive.value) restartBspInternal(reason)
         }
 
         // Só informa o BSP se há quadros fluindo (sessão viva): não decide nada do ciclo de vida.

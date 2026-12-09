@@ -32,6 +32,13 @@ object BspCodecSupport {
     /** O aparelho tem HEVC por hardware para este modo? Decide o `vc` do TXT e o codec padrão. */
     fun hevcAvailable(width: Int, height: Int, fps: Int): Boolean = hardwareEncoder(BspVideoCodec.HEVC, width, height, fps) != null
 
+    /** Maior bitrate (bps) que o encoder declara para [codec] (`bitrateRange.upper`); null se não informar. */
+    fun maxBitrateBps(info: MediaCodecInfo, codec: BspVideoCodec): Int? = try {
+        info.getCapabilitiesForType(codec.mime).videoCapabilities?.bitrateRange?.upper?.takeIf { it > 0 }
+    } catch (_: Exception) {
+        null
+    }
+
     /** Perfis e níveis que o encoder declara para o [codec] (vazio se não declarar nada: null = desconhecido). */
     fun profileLevels(info: MediaCodecInfo, codec: BspVideoCodec): List<BspProfileLevel>? = try {
         info.getCapabilitiesForType(codec.mime).profileLevels.map { BspProfileLevel(it.profile, it.level) }.takeIf { it.isNotEmpty() }

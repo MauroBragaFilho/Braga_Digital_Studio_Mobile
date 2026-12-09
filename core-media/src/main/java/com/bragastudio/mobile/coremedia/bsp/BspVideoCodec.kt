@@ -48,9 +48,10 @@ data class BspProfileLevel(val profile: Int, val level: Int)
 
 /**
  * Uma tentativa de configurar o encoder. [profile] e [level] nulos deixam a escolha com o encoder;
- * [cbr] false é VBR (alguns encoders recusam CBR no `configure`).
+ * [cbr] false é VBR. [qpMax] não nulo limita o QP de todos os tipos de quadro (`KEY_VIDEO_QP_MAX`,
+ * Android 12+); nulo não manda a chave.
  */
-data class BspEncoderAttempt(val codec: BspVideoCodec, val profile: Int?, val level: Int?, val cbr: Boolean)
+data class BspEncoderAttempt(val codec: BspVideoCodec, val profile: Int?, val level: Int?, val cbr: Boolean, val qpMax: Int? = null)
 
 /**
  * Ordem das tentativas de `configure` do encoder de vídeo, da melhor qualidade à mais compatível:
@@ -61,14 +62,33 @@ data class BspEncoderAttempt(val codec: BspVideoCodec, val profile: Int?, val le
  *
  * Cada perfil vai com o MENOR nível que comporta resolução, fps e bitrate (alguns encoders recusam
  * perfil sem nível), limitado ao maior nível que o encoder declara para aquele perfil. Perfil que o
- * encoder não declara é pulado (com a lista desconhecida, tenta todos). Cada um tenta CBR e depois
- * VBR. Puro: os valores das constantes do Android estão repetidos aqui para rodar na JVM.
+ * encoder não declara é pulado (com a lista desconhecida, tenta todos). Cada um tenta **VBR e depois
+ * CBR** (0.4: o VBR gasta mais bits nos quadros de movimento rápido, onde o CBR esmagava o detalhe).
+ * Com [QP_MAX] pedido, cada modo tenta primeiro COM o teto de QP e logo depois sem ele (encoder que
+ * recuse a chave no `configure`). Puro: os valores das constantes do Android estão repetidos aqui para
+ * rodar na JVM.
  */
 object BspEncoderPlanner {
     // MediaCodecInfo.CodecProfileLevel
     const val AVC_PROFILE_MAIN = 0x02
     const val AVC_PROFILE_HIGH = 0x08
     const val HEVC_PROFILE_MAIN = 0x01
+
+    /**
+     * Teto de QP (0 a 51 no H.264 e no HEVC) em Android 12+: impede o encoder de subir o QP até
+     * borrar os detalhes em movimento brusco. O custo é bitrate acima do alvo nesses trechos, por isso
+     * só vale com o máximo de 35/50 Mbps escolhido na tela ([qpMaxFor]).
+     */
+    const val QP_MAX = 34
+
+    /** API do Android 12 (`Build.VERSION_CODES.S`), a primeira com `KEY_VIDEO_QP_MAX`. */
+    const val QP_MAX_MIN_SDK = 31
+
+    /**
+     * Teto de QP da partida: [QP_MAX] só com [qpCap] (máximo de 35/50 Mbps escolhido) e [sdkInt] do
+     * Android 12+; senão null (sem a chave, como antes da 0.4).
+     */
+    fun qpMaxFor(qpCap: Boolean, sdkInt: Int): Int? = if (qpCap && sdkInt >= QP_MAX_MIN_SDK) QP_MAX else null
 
     /** Um nível: constante do Android e limites de taxa de amostras, tamanho de quadro e bitrate (kbps, fator 1000). */
     private class Level(val id: Int, val maxRate: Long, val maxFrame: Long, val maxKbps: Long)
@@ -103,31 +123,64 @@ object BspEncoderPlanner {
 
     /**
      * Tentativas em ordem. [supported] = perfis e níveis que o encoder declara (null = desconhecido,
-     * tenta todos os perfis com o nível calculado).
+     * tenta todos os perfis com o nível calculado). O nível é o do [bitrateBps] da partida (o
+     * automático segue igual); subir o máximo ao vivo acima do que ele comporta reinicia o encoder
+     * ([needsHigherLevel]). [qpMax] nulo (Android abaixo do 12) não gera tentativas com teto de QP.
      */
-    fun attempts(codec: BspVideoCodec, supported: List<BspProfileLevel>?, width: Int, height: Int, fps: Int, bitrateBps: Int): List<BspEncoderAttempt> {
+    fun attempts(
+        codec: BspVideoCodec,
+        supported: List<BspProfileLevel>?,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateBps: Int,
+        qpMax: Int? = null,
+    ): List<BspEncoderAttempt> {
         val profiles = when (codec) {
             BspVideoCodec.H264 -> listOf(AVC_PROFILE_HIGH, AVC_PROFILE_MAIN)
             BspVideoCodec.HEVC -> listOf(HEVC_PROFILE_MAIN)
         }
         val out = ArrayList<BspEncoderAttempt>()
         for (profile in profiles) {
-            val declared = supported?.filter { it.profile == profile }
-            if (declared != null && declared.isEmpty()) continue
-            var level = levelFor(codec, profile, width, height, fps, bitrateBps)
-            val maxDeclared = declared?.maxOf { it.level }
-            if (maxDeclared != null && maxDeclared < level) level = maxDeclared
-            out += BspEncoderAttempt(codec, profile, level, cbr = true)
-            out += BspEncoderAttempt(codec, profile, level, cbr = false)
+            val level = plannedLevel(codec, profile, supported, width, height, fps, bitrateBps) ?: continue
+            addModes(out, codec, profile, level, qpMax)
         }
-        out += BspEncoderAttempt(codec, null, null, cbr = true)
-        out += BspEncoderAttempt(codec, null, null, cbr = false)
+        addModes(out, codec, null, null, qpMax)
         return out
     }
 
-    /** Rótulo curto da tentativa para log e tela: "High 4.2 CBR", "Main 4.1 VBR", "padrão CBR". */
+    /**
+     * Com o encoder configurado em [active], subir o bitrate para [bitrateBps] pediria um nível MAIOR
+     * (que o encoder declara)? Então só uma reconfiguração deixa o bitrate passar do que o nível atual
+     * comporta. Sem perfil/nível explícito (o encoder escolheu), ou já no maior nível declarado: false.
+     */
+    fun needsHigherLevel(active: BspEncoderAttempt, supported: List<BspProfileLevel>?, width: Int, height: Int, fps: Int, bitrateBps: Int): Boolean {
+        val profile = active.profile ?: return false
+        val level = active.level ?: return false
+        val wanted = plannedLevel(active.codec, profile, supported, width, height, fps, bitrateBps) ?: return false
+        return wanted > level
+    }
+
+    /** Menor nível de [profile] para o modo, limitado ao maior que o encoder declara. null = perfil não declarado. */
+    private fun plannedLevel(codec: BspVideoCodec, profile: Int, supported: List<BspProfileLevel>?, width: Int, height: Int, fps: Int, bitrateBps: Int): Int? {
+        val declared = supported?.filter { it.profile == profile }
+        if (declared != null && declared.isEmpty()) return null
+        val level = levelFor(codec, profile, width, height, fps, bitrateBps)
+        val maxDeclared = declared?.maxOf { it.level }
+        return if (maxDeclared != null && maxDeclared < level) maxDeclared else level
+    }
+
+    /** VBR e depois CBR; cada modo com o teto de QP (se houver) e logo depois sem ele. */
+    private fun addModes(out: MutableList<BspEncoderAttempt>, codec: BspVideoCodec, profile: Int?, level: Int?, qpMax: Int?) {
+        for (cbr in listOf(false, true)) {
+            if (qpMax != null) out += BspEncoderAttempt(codec, profile, level, cbr, qpMax)
+            out += BspEncoderAttempt(codec, profile, level, cbr)
+        }
+    }
+
+    /** Rótulo curto da tentativa para log e tela: "High 4.2 VBR QP≤34", "Main 4.1 CBR", "padrão VBR". */
     fun describe(attempt: BspEncoderAttempt): String {
-        val mode = if (attempt.cbr) "CBR" else "VBR"
+        val mode = (if (attempt.cbr) "CBR" else "VBR") + (attempt.qpMax?.let { " QP≤$it" } ?: "")
         val profile = attempt.profile ?: return "padrão $mode"
         val name = when (attempt.codec) {
             BspVideoCodec.H264 -> when (profile) {
@@ -162,6 +215,13 @@ object BspEncoderPlanner {
         0x4000 to "5",
         0x10000 to "5.1",
         0x40000 to "5.2",
+        // tier High (HEVCHighTierLevelX = HEVCMainTierLevelX << 1): só aparece quando o encoder declara o tier
+        // High como maior nível e o modo pede mais que isso
+        0x800 to "4 tier High",
+        0x2000 to "4.1 tier High",
+        0x8000 to "5 tier High",
+        0x20000 to "5.1 tier High",
+        0x80000 to "5.2 tier High",
     )
 
     /** Menor nível que comporta o modo; acima do maior da tabela, o maior. */

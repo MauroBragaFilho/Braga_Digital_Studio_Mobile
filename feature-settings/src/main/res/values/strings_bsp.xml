@@ -59,6 +59,7 @@
     <string name="bsp_quality_auto_desc">Pela resolução e pelo fps (1080p30: 12 Mbps; 1080p60: 18 Mbps)</string>
     <string name="bsp_quality_mbps">%d Mbps</string>
     <string name="bsp_quality_high_desc">Precisa de Wi-Fi forte (5 GHz)</string>
+    <string name="bsp_quality_lan_desc">Só em rede local forte (Wi-Fi 5 GHz ou 6E perto do roteador); mais detalhe em movimento. Trocar com o BSP no ar pode reconectar o OBS</string>
     <string name="bsp_quality_help">O bitrate cai sozinho se a rede perder pacotes e volta quando ela melhora.</string>
     <string name="bsp_codec_title">Codec de vídeo</string>
     <string name="bsp_codec_hevc">H.265 (HEVC)</string>

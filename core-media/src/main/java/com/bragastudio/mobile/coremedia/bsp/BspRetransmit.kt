@@ -101,8 +101,8 @@ class BspRetransmitter(
     private val capStreakNs: Long = CAP_STREAK_NS,
 ) {
     companion object {
-        /** 1024 pacotes de vídeo: ~636 em 250 ms a 25 Mbps (o teto do bitrate da Fase 1). */
-        const val VIDEO_CAPACITY = 1024
+        /** 2048 pacotes de vídeo: ~1300 em 250 ms a 50 Mbps (o teto do seletor de qualidade, 0.4). */
+        const val VIDEO_CAPACITY = 2048
 
         /** 64 pacotes de áudio: AAC a 48 kHz dá ~12 em 250 ms. */
         const val AUDIO_CAPACITY = 64

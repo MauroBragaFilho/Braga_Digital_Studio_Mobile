@@ -122,8 +122,29 @@ class BspManager @Inject constructor(
         private const val REPORT_STALE_MS = 3_000L
         private const val REASON_MONITOR_CLOSED = "monitor_closed"
 
-        /** Teto absoluto do vídeo BSP (bps), também do seletor de qualidade. */
-        internal const val MAX_BITRATE_BPS = 25_000_000
+        /** Teto absoluto do vídeo BSP (bps): o maior do seletor de qualidade (LAN 5 GHz/6E, 0.4). */
+        internal const val MAX_BITRATE_BPS = 50_000_000
+
+        /** Teto do bitrate AUTOMÁTICO (bps): não muda com as opções de 35 e 50 Mbps do seletor. */
+        internal const val MAX_AUTO_BITRATE_BPS = 25_000_000
+
+        /** A partir deste máximo escolhido (Mbps) o encoder usa o teto de QP (0.4); no automático, nunca. */
+        internal const val QP_CAP_MIN_MBPS = 35
+
+        /** Teto de QP com o máximo [maxBitrateMbps] (<= 0 = automático): só em 35 e 50 Mbps. */
+        internal fun qpCapFor(maxBitrateMbps: Int): Boolean = maxBitrateMbps >= QP_CAP_MIN_MBPS
+
+        /**
+         * Até este teto (bps, o maior do seletor antes da 0.4) a troca de máximo ao vivo não reinicia
+         * pelo nível do encoder, como antes; só as opções novas (35/50 Mbps) conferem o nível.
+         */
+        internal const val LIVE_LEVEL_FREE_BPS = 25_000_000
+
+        /** Teto que a troca ao vivo para [ceilingBps] confere no nível do encoder; null = não confere. */
+        internal fun levelCheckBps(ceilingBps: Int): Int? = ceilingBps.takeIf { it > LIVE_LEVEL_FREE_BPS }
+
+        /** Máximo escolhido para log: "35 Mbps" ou "automático". */
+        fun maxBitrateLabel(mbps: Int): String = if (mbps > 0) "$mbps Mbps" else "automático"
         private const val MIN_AUTO_BITRATE_BPS = 4_000_000L
         private const val BASE_1080P30_BPS = 12_000_000.0
 
@@ -138,10 +159,10 @@ class BspManager @Inject constructor(
             val area = width.toDouble() * height / (1920.0 * 1080.0)
             val fpsFactor = Math.pow(FPS_DOUBLING_FACTOR, log2(fps.coerceIn(1, 120) / 30.0))
             val bps = (BASE_1080P30_BPS * area * fpsFactor).toLong()
-            return bps.coerceIn(MIN_AUTO_BITRATE_BPS, MAX_BITRATE_BPS.toLong()).toInt()
+            return bps.coerceIn(MIN_AUTO_BITRATE_BPS, MAX_AUTO_BITRATE_BPS.toLong()).toInt()
         }
 
-        /** Teto do controlador: o máximo escolhido na tela (Mbps, até 25) ou, no automático (<= 0), [bitrateBpsFor]. */
+        /** Teto do controlador: o máximo escolhido na tela (Mbps, até 50) ou, no automático (<= 0), [bitrateBpsFor]. */
         internal fun ceilingBpsFor(width: Int, height: Int, fps: Int, maxBitrateMbps: Int): Int = if (maxBitrateMbps > 0) {
             (maxBitrateMbps.toLong() * 1_000_000L).coerceAtMost(MAX_BITRATE_BPS.toLong()).toInt()
         } else {
@@ -471,7 +492,7 @@ class BspManager @Inject constructor(
         val p = BspMediaPipeline(errorSink = { reportError(it) })
         pipeline = p
         return try {
-            val surface = p.start(wanted, width, height, frameFps, bitrateBps)
+            val surface = p.start(wanted, width, height, frameFps, bitrateBps, qpCap = qpCapFor(maxBitrateMbps))
             videoCodec = p.videoCodec
             applyThermal(thermalStatus())
 
@@ -634,7 +655,20 @@ class BspManager @Inject constructor(
         val ceiling = ceilingBpsFor(frameWidth, frameHeight, frameFps, mbps)
         bitrateKbps = ceiling / 1000
         if (bitrateController?.setConfiguredBps(ceiling) == true) applyBitrate()
-        Log.i(TAG, "Bitrate máximo do BSP: ${if (mbps > 0) "$mbps Mbps" else "automático"} (${ceiling / 1000} kbps)")
+        Log.i(TAG, "Bitrate máximo do BSP: ${maxBitrateLabel(mbps)} (${ceiling / 1000} kbps)")
+    }
+
+    /**
+     * Trocar o máximo para [mbps] ao vivo pede um encoder novo? Sim quando o teto de QP liga ou desliga
+     * (atravessar os 35 Mbps, no Android 12+) ou quando um máximo de 35/50 Mbps passa do que o nível do
+     * encoder, escolhido para o teto da partida, comporta (ex.: do automático para 50 Mbps no HEVC).
+     * Então o [MediaGraph] reinicia a fonte em vez de chamar [setMaxBitrate]; de 10 a 25 Mbps vale na
+     * hora, como antes.
+     */
+    fun maxBitrateNeedsRestart(mbps: Int): Boolean {
+        if (!_isBspActive.value || mbps == maxBitrateMbps) return false
+        val ceiling = ceilingBpsFor(frameWidth, frameHeight, frameFps, mbps)
+        return pipeline?.videoNeedsReconfigure(levelCheckBps(ceiling), qpCapFor(mbps)) == true
     }
 
     /** Volta a respeitar o codec preferido (o BSP foi desligado ou o codec mudou na tela). */

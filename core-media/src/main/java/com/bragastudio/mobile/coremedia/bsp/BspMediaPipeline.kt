@@ -33,7 +33,9 @@ class BspMediaPipeline(
 
     companion object {
         const val SLOT_SIZE = RTP_HEADER_SIZE + H264RtpPacketizer.MAX_RTP_PAYLOAD
-        const val VIDEO_SLOTS = 1024
+
+        /** 2048 pacotes (~2,4 MB): cabe um IDR grande a 50 Mbps (o teto do seletor) sem truncar. */
+        const val VIDEO_SLOTS = 2048
         const val AUDIO_SLOTS = 128
         const val KEYFRAME_INTERVAL_SEC = 2
 
@@ -107,10 +109,11 @@ class BspMediaPipeline(
 
     /**
      * Prepara tudo e devolve a Surface do encoder. Com [codec] HEVC, se o encoder HEVC falhar, cai para
-     * H.264 (ver [videoCodec]). Lança em falha; o chamador deve chamar [stop].
+     * H.264 (ver [videoCodec]). [qpCap] liga o teto de QP (máximo de 35/50 Mbps, Android 12+). Lança em
+     * falha; o chamador deve chamar [stop].
      */
     @Synchronized
-    fun start(codec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int): Surface {
+    fun start(codec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int, qpCap: Boolean = false): Surface {
         check(!running) { "pipeline BSP já iniciado" }
         frameIntervalNs = 1_000_000_000L / fps.coerceIn(1, 120)
         videoQueue = PacedPacketQueue(VIDEO_SLOTS, SLOT_SIZE, maxLagNs = frameIntervalNs * 2)
@@ -141,7 +144,7 @@ class BspMediaPipeline(
         s.start()
         running = true
         try {
-            val surface = startVideoEncoder(codec, width, height, fps, bitrateBps)
+            val surface = startVideoEncoder(codec, width, height, fps, bitrateBps, qpCap)
             try {
                 val audio = BspAudioEncoder(this)
                 audioEncoder = audio
@@ -159,8 +162,11 @@ class BspMediaPipeline(
         }
     }
 
+    /** Trocar ao vivo para o teto de QP [qpCap] (e, se não nulo, o teto [levelBps]) pede um encoder novo? */
+    fun videoNeedsReconfigure(levelBps: Int?, qpCap: Boolean): Boolean = videoEncoder?.needsReconfigure(levelBps, qpCap) == true
+
     /** Inicia o encoder de [codec]; HEVC que falhe cai para H.264. O empacotador acompanha o codec. */
-    private fun startVideoEncoder(codec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int): Surface {
+    private fun startVideoEncoder(codec: BspVideoCodec, width: Int, height: Int, fps: Int, bitrateBps: Int, qpCap: Boolean): Surface {
         val order = if (codec == BspVideoCodec.HEVC) listOf(BspVideoCodec.HEVC, BspVideoCodec.H264) else listOf(BspVideoCodec.H264)
         var lastError: Exception? = null
         for (c in order) {
@@ -172,7 +178,7 @@ class BspMediaPipeline(
             val encoder = BspVideoEncoder(this)
             videoEncoder = encoder
             try {
-                return encoder.start(c, width, height, fps, bitrateBps, KEYFRAME_INTERVAL_SEC)
+                return encoder.start(c, width, height, fps, bitrateBps, KEYFRAME_INTERVAL_SEC, qpCap)
             } catch (e: Exception) {
                 Log.w(TAG, "Encoder ${c.wire} falhou (${e.javaClass.simpleName}: ${e.message})" + if (c != order.last()) "; caindo para H.264" else "")
                 encoder.stop()

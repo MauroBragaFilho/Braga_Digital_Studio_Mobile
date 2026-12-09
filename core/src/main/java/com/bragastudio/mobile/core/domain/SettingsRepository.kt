@@ -54,8 +54,8 @@ data class BspSettings(
 /** Bitrate máximo automático do BSP. */
 const val BSP_BITRATE_AUTO = 0
 
-/** Opções de bitrate máximo da tela do BSP, em Mbps (fora o automático). */
-val BSP_BITRATE_OPTIONS_MBPS = listOf(10, 15, 20, 25)
+/** Opções de bitrate máximo da tela do BSP, em Mbps (fora o automático); 35 e 50 são para LAN 5 GHz/6E. */
+val BSP_BITRATE_OPTIONS_MBPS = listOf(10, 15, 20, 25, 35, 50)
 
 const val BSP_CODEC_HEVC = "hevc"
 const val BSP_CODEC_H264 = "h264"

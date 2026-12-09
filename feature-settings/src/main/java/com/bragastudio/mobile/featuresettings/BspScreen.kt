@@ -154,6 +154,7 @@ fun BspScreen(
         val auto = stringResource(R.string.bsp_quality_auto)
         val autoDesc = stringResource(R.string.bsp_quality_auto_desc)
         val highDesc = stringResource(R.string.bsp_quality_high_desc)
+        val lanDesc = stringResource(R.string.bsp_quality_lan_desc)
         val mbps = stringResource(R.string.bsp_quality_mbps)
         ChoiceDialog(
             title = stringResource(R.string.bsp_quality_title),
@@ -163,6 +164,7 @@ fun BspScreen(
             description = {
                 when {
                     it <= 0 -> autoDesc
+                    it >= LAN_BITRATE_MBPS -> lanDesc
                     it >= HIGH_BITRATE_MBPS -> highDesc
                     else -> null
                 }
@@ -497,3 +499,6 @@ private fun BspDetailsSheet(
 
 /** A partir deste máximo (Mbps) o seletor avisa que precisa de Wi-Fi forte. */
 private const val HIGH_BITRATE_MBPS = 20
+
+/** A partir deste máximo (Mbps) o seletor avisa que é só para rede local forte em 5 GHz/6E. */
+private const val LAN_BITRATE_MBPS = 35

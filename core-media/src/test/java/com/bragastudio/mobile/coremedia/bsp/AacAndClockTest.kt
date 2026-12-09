@@ -3,6 +3,7 @@ package com.bragastudio.mobile.coremedia.bsp
 import com.bragastudio.mobile.coremedia.domain.BspManager
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -232,7 +233,36 @@ class BspBitrateTest {
         assertEquals(18_000_000, BspManager.ceilingBpsFor(1920, 1080, 60, 0))
         assertEquals(10_000_000, BspManager.ceilingBpsFor(1920, 1080, 60, 10))
         assertEquals(25_000_000, BspManager.ceilingBpsFor(1920, 1080, 30, 25))
-        assertEquals("nunca acima de 25 Mbps", 25_000_000, BspManager.ceilingBpsFor(1920, 1080, 30, 40))
+        assertEquals("LAN 5 GHz/6E", 35_000_000, BspManager.ceilingBpsFor(1920, 1080, 30, 35))
+        assertEquals(50_000_000, BspManager.ceilingBpsFor(1920, 1080, 60, 50))
+        assertEquals("nunca acima de 50 Mbps", 50_000_000, BspManager.ceilingBpsFor(1920, 1080, 30, 80))
+        assertEquals("o automático continua limitado a 25 Mbps", 25_000_000, BspManager.ceilingBpsFor(3840, 2160, 60, 0))
+        assertEquals(
+            "o maior do seletor é o teto absoluto",
+            com.bragastudio.mobile.core.domain.BSP_BITRATE_OPTIONS_MBPS.max() * 1_000_000,
+            BspManager.MAX_BITRATE_BPS,
+        )
+    }
+
+    @Test
+    fun theQpCeilingIsOnlyForThe35And50MbpsChoices() {
+        // automático (0) e 10 a 25 Mbps: sem teto de QP, como antes da 0.4
+        listOf(0, 10, 15, 20, 25).forEach { assertFalse("$it Mbps", BspManager.qpCapFor(it)) }
+        assertTrue(BspManager.qpCapFor(35))
+        assertTrue(BspManager.qpCapFor(50))
+        // as opções do seletor que ligam o teto são exatamente 35 e 50
+        assertEquals(listOf(35, 50), com.bragastudio.mobile.core.domain.BSP_BITRATE_OPTIONS_MBPS.filter { BspManager.qpCapFor(it) })
+    }
+
+    @Test
+    fun onlyThe35And50MbpsChoicesCheckTheEncoderLevelLive() {
+        // de 10 a 25 Mbps a troca ao vivo não reinicia pelo nível, como antes da 0.4
+        assertNull(BspManager.levelCheckBps(10_000_000))
+        assertNull(BspManager.levelCheckBps(25_000_000))
+        assertEquals(35_000_000, BspManager.levelCheckBps(35_000_000))
+        assertEquals(50_000_000, BspManager.levelCheckBps(50_000_000))
+        assertEquals("35 Mbps", BspManager.maxBitrateLabel(35))
+        assertEquals("automático", BspManager.maxBitrateLabel(0))
     }
 
     @Test
