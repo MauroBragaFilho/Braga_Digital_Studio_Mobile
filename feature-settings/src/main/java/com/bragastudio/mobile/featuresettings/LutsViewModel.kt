@@ -8,7 +8,6 @@ import com.bragastudio.mobile.common.components.UiText
 import com.bragastudio.mobile.core.domain.SettingsRepository
 import com.bragastudio.mobile.core.model.Lut
 import com.bragastudio.mobile.core.repository.LutRepository
-import com.bragastudio.mobile.coremedia.domain.MediaGraph
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -25,7 +24,6 @@ import kotlinx.coroutines.launch
 class LutsViewModel @Inject constructor(
     private val lutRepository: LutRepository,
     private val settingsRepository: SettingsRepository,
-    private val mediaGraph: MediaGraph,
 ) : ViewModel() {
 
     enum class SortOrder {
@@ -255,13 +253,5 @@ class LutsViewModel @Inject constructor(
 
     fun clearInfoMessage() {
         _infoMessage.value = null
-    }
-
-    fun attachSurface(surface: android.view.Surface) = viewModelScope.launch {
-        mediaGraph.attachPreviewSurface(surface)
-    }
-
-    fun detachSurface() = viewModelScope.launch {
-        mediaGraph.detachPreviewSurface()
     }
 }

@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -403,8 +404,11 @@ class MediaGraph @Inject constructor(
     /** Preferências da partida atual do BSP: os reinícios (fps, codec, receptor sem HEVC) reusam. */
     @Volatile private var bspStartSettings: BspSettings? = null
 
-    /** fps CONFIGURADO da câmera na partida do BSP: só a troca pelo usuário reinicia (não a exposição manual). */
-    @Volatile private var bspStartConfiguredFps = 0
+    /**
+     * fps CONFIGURADO na partida do BSP e se a câmera já informava o dela (ver [BspLifecyclePolicy.fpsDecision]):
+     * a troca pelo usuário reinicia, a exposição manual não. Só lido/escrito sob o [bspLifecycleMutex].
+     */
+    private var bspFpsReference = BspLifecyclePolicy.FpsReference(configured = 0, measured = false)
 
     suspend fun startBsp(settings: BspSettings) {
         bspLifecycleMutex.withLock { startBspLocked(settings) }
@@ -422,9 +426,9 @@ class MediaGraph @Inject constructor(
     }
 
     /**
-     * Reinício interno (fps, receptor sem HEVC): toma a trava e usa as preferências MAIS NOVAS, lidas já
-     * com ela (o usuário pode ter trocado o máximo no meio). Se a fonte parou enquanto esperava a trava
-     * (o usuário desligou o BSP), não faz nada: não religa com preferências velhas.
+     * Reinício interno (receptor que só aceita H.264): toma a trava e reusa as preferências da partida atual
+     * (as últimas aplicadas). Se a fonte parou enquanto esperava a trava (o usuário desligou o BSP), não faz
+     * nada: não religa com preferências velhas.
      */
     private suspend fun restartBspInternal(reason: String) {
         bspLifecycleMutex.withLock {
@@ -434,6 +438,19 @@ class MediaGraph @Inject constructor(
         }
     }
 
+    private fun bspCodecOf(settings: BspSettings): BspVideoCodec = BspVideoCodec.fromWire(settings.videoCodec) ?: BspVideoCodec.HEVC
+
+    /** O que [settings] pedem ao BSP no estado atual (sem efeitos; ver [BspLifecyclePolicy.settingsAction]). */
+    private fun bspSettingsAction(settings: BspSettings, codec: BspVideoCodec): BspLifecyclePolicy.SettingsAction = BspLifecyclePolicy.settingsAction(
+        enabled = settings.isEnabled,
+        active = bspManager.isBspActive.value,
+        nameChanged = settings.cameraName != bspManager.activeSourceName,
+        codecChanged = codec != bspManager.requestedCodec,
+        // máximo que liga/desliga o teto de QP (35/50 Mbps) ou passa do nível do encoder (ex.: automático
+        // -> 50 Mbps no HEVC): só um encoder novo aplica
+        maxNeedsRestart = bspManager.maxBitrateNeedsRestart(settings.maxBitrateMbps),
+    )
+
     /**
      * Aplica as preferências do BSP com a trava do ciclo de vida JÁ tomada: um reinício interno em
      * andamento termina antes e esta decisão vê o estado depois dele (desligar não se perde, e o máximo
@@ -441,26 +458,47 @@ class MediaGraph @Inject constructor(
      * hora, salvo quando liga/desliga o teto de QP ou passa do que o nível do encoder comporta (0.4).
      */
     private suspend fun applyBspSettingsLocked(settings: BspSettings, codec: BspVideoCodec) {
-        val isBspActive = bspManager.isBspActive.value
-        when {
-            settings.isEnabled && !isBspActive -> startBspLocked(settings)
+        when (bspSettingsAction(settings, codec)) {
+            BspLifecyclePolicy.SettingsAction.START -> startBspLocked(settings)
 
-            !settings.isEnabled -> if (isBspActive) stopBspLocked()
+            BspLifecyclePolicy.SettingsAction.STOP -> stopBspLocked()
 
-            settings.cameraName != bspManager.activeSourceName -> restartBspLocked(settings, "nome da fonte")
+            BspLifecyclePolicy.SettingsAction.NONE -> Unit
 
-            codec != bspManager.requestedCodec -> restartBspLocked(settings, "codec ${codec.wire}")
+            BspLifecyclePolicy.SettingsAction.RESTART_NAME -> restartBspLocked(settings, "nome da fonte")
 
-            // máximo que liga/desliga o teto de QP (35/50 Mbps) ou passa do nível do encoder (ex.: automático
-            // -> 50 Mbps no HEVC): só um encoder novo aplica
-            bspManager.maxBitrateNeedsRestart(settings.maxBitrateMbps) ->
+            BspLifecyclePolicy.SettingsAction.RESTART_CODEC -> restartBspLocked(settings, "codec ${codec.wire}")
+
+            BspLifecyclePolicy.SettingsAction.RESTART_MAX ->
                 restartBspLocked(settings, "máximo ${BspManager.maxBitrateLabel(settings.maxBitrateMbps)} pede outro encoder (QP ou nível)")
 
-            else -> {
+            BspLifecyclePolicy.SettingsAction.APPLY -> {
                 bspStartSettings = settings
                 bspManager.setMaxBitrate(settings.maxBitrateMbps)
             }
         }
+    }
+
+    /**
+     * O fps da câmera mudou (já assentado). Decide COM a trava e lendo tudo na hora: um reinício em andamento
+     * (codec, nome, máximo, receptor sem HEVC) termina antes, então a troca não se perde e esta decisão vê o
+     * encoder que ele deixou (se já subiu no fps novo, não reinicia de novo).
+     */
+    private suspend fun applyBspFpsLocked() {
+        val settings = bspStartSettings ?: return
+        if (!bspManager.isBspActive.value) return
+        val configured = configuredFpsState.value
+        val deviceFps = captureDevice.effectiveFps.value
+        val decision = BspLifecyclePolicy.fpsDecision(deviceFps, configured, bspManager.activeFps, bspFpsReference)
+        if (decision is BspLifecyclePolicy.FpsDecision.Keep) {
+            bspFpsReference = decision.reference
+            return
+        }
+        // Preferências ainda não aplicadas que já vão parar ou reiniciar a fonte (desligar, nome, codec,
+        // máximo): o coletor delas sobe o encoder já com o fps novo; reiniciar aqui daria dois reinícios.
+        val latest = settingsRepository.bspSettings.first()
+        if (bspSettingsAction(latest, bspCodecOf(latest)).replacesSource) return
+        restartBspLocked(settings, "fps da câmera ${bspManager.activeFps} -> ${FpsResolver.effective(deviceFps, configured)}")
     }
 
     private suspend fun startBspLocked(settings: BspSettings) {
@@ -468,11 +506,14 @@ class MediaGraph @Inject constructor(
         // Mesma tabela do NDI/gravação; quadro retrato/paisagem escolhido AGORA e fixo até parar.
         val (baseWidth, baseHeight) = ResolutionTable.stream(settings.resolution)
         val (width, height) = nativeRenderer.chooseOutputFrameSize(baseWidth, baseHeight)
-        // fps real da captura (24/30/60): o que a câmera entrega, ou o configurado se ela não informa
-        val fps = effectiveFps.value
+        // fps real da captura (24/30/60): o que a câmera entrega, ou o configurado se ela não informa. Lido
+        // direto das fontes (o stateIn do effectiveFps chega um instante depois), o configurado primeiro.
+        val configured = configuredFpsState.value
+        val deviceFps = captureDevice.effectiveFps.value
+        val fps = FpsResolver.effective(deviceFps, configured)
         bspStartSettings = settings
-        bspStartConfiguredFps = configuredFpsState.value
-        val codec = BspVideoCodec.fromWire(settings.videoCodec) ?: BspVideoCodec.HEVC
+        bspFpsReference = BspLifecyclePolicy.FpsReference(configured, measured = deviceFps > 0)
+        val codec = bspCodecOf(settings)
 
         // Criar o encoder bloqueia (HAL): fora da Main.
         val surface = withContext(Dispatchers.IO) {
@@ -942,8 +983,8 @@ class MediaGraph @Inject constructor(
     // Sessão de captura
     // ---------------------------------------------------------------------------------------
 
-    // NÃO usar withLock aqui: chamado de dentro de attachPreviewSurface/restartPreview (que já
-    // seguram o previewLifecycleMutex, não reentrante) e do coletor de videoSettings.
+    // NÃO usar withLock aqui: só é chamado com o previewLifecycleMutex (não reentrante) já tomado, por
+    // attachPreviewSurface, restartPreview e switchCaptureSourceLocked.
     private suspend fun restartSession() {
         // Pode ser nulo: sessão viva sem tela (REC/NDI/BSP em segundo plano) após troca de fonte.
         val surface = previewSurface
@@ -962,6 +1003,43 @@ class MediaGraph @Inject constructor(
             captureDevice.start(surface)
         }
         refreshSourceGeometry()
+    }
+
+    /**
+     * Troca o dispositivo de captura. Roda com o [previewLifecycleMutex]: sem ele, um desligamento da sessão
+     * (Monitor fechando) podia parar o dispositivo velho e soltar o renderer enquanto esta troca abria o novo,
+     * deixando a câmera ou o USB abertos sem consumidor (ou um motor GL recriado e vazado).
+     */
+    private suspend fun switchCaptureSourceLocked(settings: VideoSettings) {
+        // Trocar de fonte com um take em andamento: finaliza o arquivo com segurança antes. Em preparação o
+        // take ainda não começou: cancela (o HDR ficaria preso ao dispositivo antigo, sem quadros).
+        when (recordManager.recState.value) {
+            RecState.Recording -> handleSourceLost("A fonte de vídeo foi alterada durante a gravação. O arquivo foi finalizado.")
+            RecState.Preparing -> stopRecording()
+            else -> Unit
+        }
+        captureDevice.stop()
+        // normalize: "SONY" com o recurso desligado (flag) cai na câmera do celular, nunca na Sony.
+        captureDevice = when (VideoSources.normalize(settings.videoSource)) {
+            VideoSources.USB -> uvcCaptureDevice
+            VideoSources.SONY -> sonyRemoteCaptureDevice
+            else -> camera2Device
+        }
+        activeLensLabel = null
+        _activeDeviceId.value = captureDevice.deviceId
+        // Ao trocar de fonte: torch sempre desligado no sensor novo e
+        // os estados avançados persistidos reaplicados imediatamente.
+        captureDevice.setTorchEnabled(false)
+        _torchEnabled.value = false
+        captureDevice.setVideoStabilizationEnabled(settings.stabilizationEnabled)
+        captureDevice.setHdrEnabled(settings.hdrEnabled)
+        observeCurrentDeviceState()
+        if (recordManager.recState.value === RecState.Idle) {
+            applyCaptureConfig(settings.resolution, settings.fps)
+        }
+        if (sessionLive) {
+            restartSession()
+        }
     }
 
     /** Reabre a sessão de preview com a surface atual (se ainda válida). Usado
@@ -1294,32 +1372,7 @@ class MediaGraph @Inject constructor(
             captureDevice.setHdrEnabled(settings.hdrEnabled)
 
             if (previousSource != settings.videoSource) {
-                // Trocar de fonte com um take em andamento: finaliza o arquivo com segurança antes.
-                if (recordManager.recState.value === RecState.Recording) {
-                    handleSourceLost("A fonte de vídeo foi alterada durante a gravação. O arquivo foi finalizado.")
-                }
-                captureDevice.stop()
-                // normalize: "SONY" com o recurso desligado (flag) cai na câmera do celular, nunca na Sony.
-                captureDevice = when (VideoSources.normalize(settings.videoSource)) {
-                    VideoSources.USB -> uvcCaptureDevice
-                    VideoSources.SONY -> sonyRemoteCaptureDevice
-                    else -> camera2Device
-                }
-                activeLensLabel = null
-                _activeDeviceId.value = captureDevice.deviceId
-                // Ao trocar de fonte: torch sempre desligado no sensor novo e
-                // os estados avançados persistidos reaplicados imediatamente.
-                captureDevice.setTorchEnabled(false)
-                _torchEnabled.value = false
-                captureDevice.setVideoStabilizationEnabled(settings.stabilizationEnabled)
-                captureDevice.setHdrEnabled(settings.hdrEnabled)
-                observeCurrentDeviceState()
-                if (recordManager.recState.value === RecState.Idle) {
-                    applyCaptureConfig(settings.resolution, settings.fps)
-                }
-                if (sessionLive) {
-                    restartSession()
-                }
+                previewLifecycleMutex.withLock { switchCaptureSourceLocked(settings) }
             }
             publishCaptureInfo()
         }
@@ -1387,6 +1440,7 @@ class MediaGraph @Inject constructor(
     }
 
     /** Coletores do BSP: separados do [startCollectors] para manter a complexidade dentro do limite do detekt. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun startBspCollectors() {
         // ✅ Coleta BSP Settings (modo servidor descobrível, v2): ligar anuncia `_bsp._tcp` e abre o controle.
         // O nome anunciado é o da fonte BSP (BspSettings.cameraName, independente do NDI); mudou com o BSP
@@ -1395,31 +1449,25 @@ class MediaGraph @Inject constructor(
         // quando liga/desliga o teto de QP ou passa do que o nível do encoder comporta (0.4).
         collectGuarded("bspSettings", settingsRepository.bspSettings) { settings ->
             bspManager.allowPlainMedia = settings.allowPlainMedia
-            val codec = BspVideoCodec.fromWire(settings.videoCodec) ?: BspVideoCodec.HEVC
+            val codec = bspCodecOf(settings)
             if (!settings.isEnabled || codec != bspManager.requestedCodec) bspManager.clearCodecFallback()
             bspLifecycleMutex.withLock { applyBspSettingsLocked(settings, codec) }
         }
 
-        // fps da câmera trocado pelo usuário com o BSP ligado: espera a câmera assentar no fps novo
-        // (1 s) e reinicia o encoder com ele. Variação só do fps efetivo (exposição manual longa) não
-        // reinicia: derrubaria os receptores a cada ajuste do obturador.
+        // fps da câmera mudou com o BSP ligado: espera assentar (1 s) e decide com a trava (applyBspFpsLocked).
+        // O gatilho é o fps CONFIGURADO e o que o DISPOSITIVO informa (não o efetivo já resolvido): assim a
+        // câmera que passa a informar o fps dela (Monitor aberto depois do BSP) também chega à decisão.
+        // Variação só da exposição manual não reinicia: derrubaria os receptores a cada ajuste do obturador.
         collectGuarded(
             "bspFps",
-            combine(configuredFpsState, effectiveFps) { configured, effective -> configured to effective }
+            combine(configuredFpsState, _captureDevice.flatMapLatest { it.effectiveFps }) { configured, device -> configured to device }
                 .distinctUntilChanged()
                 .transformLatest {
                     delay(BSP_FPS_SETTLE_MS)
                     emit(it)
                 },
-        ) { (configured, effective) ->
-            if (bspStartSettings == null) return@collectGuarded
-            if (!bspManager.isBspActive.value || configured == bspStartConfiguredFps) return@collectGuarded
-            if (effective == bspManager.activeFps) {
-                // a câmera não mudou de fato (o HAL limitou): só registra a troca
-                bspStartConfiguredFps = configured
-                return@collectGuarded
-            }
-            restartBspInternal("fps da câmera ${bspManager.activeFps} -> $effective")
+        ) {
+            bspLifecycleMutex.withLock { applyBspFpsLocked() }
         }
 
         // Receptor que só aceita H.264 com o fluxo em HEVC: reinicia em H.264 (o BspManager guarda a escolha).
