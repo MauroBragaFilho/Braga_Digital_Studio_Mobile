@@ -4,6 +4,7 @@ import com.bragastudio.mobile.camera.api.CameraControlDriver
 import com.bragastudio.mobile.camera.api.CameraDriverFactory
 import com.bragastudio.mobile.camera.api.CameraDriverMatcher
 import com.bragastudio.mobile.camera.api.CameraIdentity
+import com.bragastudio.mobile.camera.api.DriverError
 import com.bragastudio.mobile.camera.api.DriverState
 import com.bragastudio.mobile.camera.api.UsbDeviceInfo
 import com.bragastudio.mobile.camera.usb.UsbCameraAccess
@@ -77,6 +78,7 @@ class ExternalCameraHub(
     private val usb: UsbCameraAccess,
     private val drivers: List<CameraDriverFactory>,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val wallClockMs: () -> Long = System::currentTimeMillis,
 ) : ExternalCameraConnector {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -97,6 +99,11 @@ class ExternalCameraHub(
 
     private val _activeDriver = MutableStateFlow<CameraControlDriver?>(null)
     override val activeDriver: StateFlow<CameraControlDriver?> = _activeDriver.asStateFlow()
+
+    private val _lastFailure = MutableStateFlow<DriverError?>(null)
+
+    /** Última falha de conexão ou perda do driver (diagnóstico); continua depois que o driver é solto. */
+    val lastFailure: StateFlow<DriverError?> = _lastFailure.asStateFlow()
 
     /** Pede uma nova tentativa (botão "Tentar novamente"). */
     fun retry() {
@@ -120,7 +127,9 @@ class ExternalCameraHub(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _status.value = ExternalCameraStatus.Failed(ExternalCameraMatching.failureMessage(e))
+                val message = ExternalCameraMatching.failureMessage(e)
+                _status.value = ExternalCameraStatus.Failed(message)
+                _lastFailure.value = DriverError("Falha ao conectar: $message", wallClockMs())
                 // tenta de novo quando o USB mudar ou o usuário pedir
                 merge(cameras.drop(1).map { }, retries).first()
             }
@@ -171,6 +180,7 @@ class ExternalCameraHub(
         _activeDriver.value = null
         runCatching { driver.close() }
         _status.value = if (reason != null) ExternalCameraStatus.Failed(reason) else ExternalCameraStatus.Idle
+        if (reason != null) _lastFailure.value = DriverError("Câmera solta: $reason", wallClockMs())
     }
 
     override suspend fun disconnect() {

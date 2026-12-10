@@ -5,6 +5,8 @@ import com.bragastudio.mobile.camera.api.CameraControlDriver
 import com.bragastudio.mobile.camera.api.CameraEvent
 import com.bragastudio.mobile.camera.api.CameraIdentity
 import com.bragastudio.mobile.camera.api.Capability
+import com.bragastudio.mobile.camera.api.DriverDiagnostics
+import com.bragastudio.mobile.camera.api.DriverError
 import com.bragastudio.mobile.camera.api.DriverState
 import com.bragastudio.mobile.camera.api.LiveViewFormat
 import com.bragastudio.mobile.camera.api.LiveViewFrame
@@ -21,6 +23,7 @@ import com.bragastudio.mobile.camera.usb.ptp.PtpProtocolException
 import com.bragastudio.mobile.camera.usb.ptp.PtpResponseCode
 import com.bragastudio.mobile.camera.usb.ptp.PtpResponseException
 import com.bragastudio.mobile.camera.usb.ptp.PtpSession
+import com.bragastudio.mobile.camera.usb.ptp.PtpStorageInfo
 import com.bragastudio.mobile.camera.usb.ptp.PtpValues
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,6 +48,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -77,6 +81,8 @@ class SonyPtpDriver internal constructor(
         val handshakeTries: Int = 30,
         val handshakeDelayMs: Long = 100,
         val clockNs: () -> Long = System::nanoTime,
+        /** Relógio de parede, para a hora do último erro no diagnóstico. */
+        val wallClockMs: () -> Long = System::currentTimeMillis,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -113,6 +119,9 @@ class SonyPtpDriver internal constructor(
     private val _diagnostics = MutableStateFlow<List<RawProperty>>(emptyList())
     override val diagnostics: StateFlow<List<RawProperty>> = _diagnostics.asStateFlow()
 
+    private val _driverDiagnostics = MutableStateFlow(DriverDiagnostics(propertiesSource = PROPERTIES_SOURCE))
+    override val driverDiagnostics: StateFlow<DriverDiagnostics> = _driverDiagnostics.asStateFlow()
+
     private val liveView = SonyLiveView()
 
     /** Versão do protocolo SDIO informada pela câmera (ex.: 300). */
@@ -136,6 +145,7 @@ class SonyPtpDriver internal constructor(
             }
             handshake()
         } catch (e: PtpResponseException) {
+            noteError("Conexão: " + e.message)
             throw IOException(
                 "A câmera recusou o controle remoto (${PtpResponseCode.name(e.code)}). " +
                     "Na câmera, ajuste Conexão USB para \"PC Remote\" e reconecte o cabo.",
@@ -154,6 +164,7 @@ class SonyPtpDriver internal constructor(
         sdioConnect(2)
         val ext = requestExtInfo()
         sdioVersion = ext.version
+        _driverDiagnostics.update { it.copy(protocol = "PTP com extensão SDIO " + versionText(ext.version)) }
         sdioConnect(3)
         _capabilities.value = capabilitiesFor(ext)
         repeat(settings.handshakeTries) { attempt ->
@@ -196,10 +207,15 @@ class SonyPtpDriver internal constructor(
     private fun refreshProperties(): Boolean {
         val response = session.transaction(SonyPtp.OP_SDIO_GET_ALL_EXT_DEVICE_PROP_INFO, allPropParams)
         val data = response.data
-        if (!response.isOk || data == null) return false
+        if (!response.isOk || data == null) {
+            val detail = if (response.isOk) "OK sem dados" else PtpResponseCode.name(response.code)
+            noteError("0x9209 respondeu $detail")
+            return false
+        }
         val list = try {
             SonySdio.parseAllPropInfo(data, sdioVersion)
-        } catch (ignored: PtpProtocolException) {
+        } catch (e: PtpProtocolException) {
+            noteError("0x9209 com ${data.size} bytes ilegíveis: ${e.message}")
             return false
         }
         if (list.isEmpty()) return false
@@ -209,12 +225,18 @@ class SonyPtpDriver internal constructor(
     }
 
     private fun refreshStorage() {
+        var raw: String
         val value = try {
-            val ids = session.getStorageIds().filter { (it and LOGICAL_STORAGE_MASK) != 0L }
+            val all = session.getStorageIds()
+            val ids = all.filter { (it and LOGICAL_STORAGE_MASK) != 0L }
+            raw = "GetStorageIDs: " + all.joinToString(prefix = "[", postfix = "]") { SonyProperties.hex(it, digits = 8) }
             if (ids.isEmpty()) {
+                raw += " (nenhum com mídia)"
                 PropertyValue.Storage(present = false)
             } else {
-                val infos = ids.mapNotNull { id -> runCatching { session.getStorageInfo(id) }.getOrNull() }
+                val results = ids.map { id -> id to runCatching { session.getStorageInfo(id) } }
+                raw += results.joinToString(separator = "") { (id, result) -> "; " + SonyProperties.hex(id, digits = 8) + " " + storageInfoText(result) }
+                val infos = results.mapNotNull { it.second.getOrNull() }
                 PropertyValue.Storage(
                     present = infos.isNotEmpty(),
                     freeBytes = infos.sumOf { it.freeSpaceBytes }.takeIf { infos.isNotEmpty() },
@@ -222,22 +244,49 @@ class SonyPtpDriver internal constructor(
                     label = infos.firstOrNull()?.let { it.volumeLabel.ifBlank { it.description } }?.ifBlank { null },
                 )
             }
-        } catch (ignored: PtpResponseException) {
-            null // no modo PC Remote algumas câmeras não expõem o cartão
-        } catch (ignored: PtpProtocolException) {
+        } catch (e: PtpResponseException) {
+            // no modo PC Remote algumas câmeras não expõem o cartão
+            raw = "GetStorageIDs recusado: " + PtpResponseCode.name(e.code)
+            null
+        } catch (e: PtpProtocolException) {
+            raw = "GetStorageIDs ilegível: " + e.message
+            noteError(raw)
             null
         }
         storage.set(value)
+        _driverDiagnostics.update { it.copy(storageRaw = raw) }
     }
 
+    private fun storageInfoText(result: Result<PtpStorageInfo>): String = result.fold(
+        onSuccess = { info ->
+            "livre ${info.freeSpaceBytes} B de ${info.maxCapacityBytes} B, tipo ${SonyProperties.hex(info.storageType.toLong(), digits = 4)}, " +
+                "acesso ${info.accessCapability}, rótulo \"${info.volumeLabel.ifBlank { info.description }}\""
+        },
+        onFailure = { "GetStorageInfo falhou: ${it.message}" },
+    )
+
     private fun publish() {
-        val list = descs.get().values
+        val all = descs.get()
+        val list = all.values
         val next = SonyProperties.toNeutral(list).toMutableMap()
         storage.get()?.let { next[PropertyId.STORAGE] = PropertyState(PropertyId.STORAGE, it, emptyList(), writable = false) }
         val previous = _properties.value
         _properties.value = next
         _diagnostics.value = SonyProperties.diagnostics(list)
+        _driverDiagnostics.update { it.copy(batteryRaw = batteryText(all[SonyPtp.PROP_BATTERY_LEVEL])) }
         next.forEach { (id, state) -> if (previous[id]?.value != state.value) _events.tryEmit(CameraEvent.PropertyChanged(id)) }
+    }
+
+    private fun batteryText(desc: SonyPropDesc?): String {
+        val code = SonyProperties.hex(SonyPtp.PROP_BATTERY_LEVEL.toLong(), digits = 4)
+        if (desc == null) return "$code não informada pela câmera"
+        return "$code = " + SonyProperties.currentText(desc) + ", " + SonyProperties.typeText(desc.dataType) +
+            ", getSet=${desc.getSet} isEnabled=${desc.isEnabled}"
+    }
+
+    /** Guarda o último erro de protocolo ou de USB (diagnóstico copiável). */
+    private fun noteError(message: String) {
+        _driverDiagnostics.update { it.copy(lastError = DriverError(message, settings.wallClockMs())) }
     }
 
     private suspend fun pollLoop() {
@@ -275,6 +324,7 @@ class SonyPtpDriver internal constructor(
     }
 
     private fun lost(e: Exception) {
+        noteError("Conexão perdida: " + (e.message ?: e.javaClass.simpleName))
         if (_state.value !is DriverState.Lost) _state.value = DriverState.Lost(e.message ?: "Câmera desconectada")
         scope.cancel()
     }
@@ -392,7 +442,7 @@ class SonyPtpDriver internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
-            if (session.isBroken) lost(e)
+            if (session.isBroken) lost(e) else noteError("Comando: " + (e.message ?: e.javaClass.simpleName))
             Result.failure(e)
         } catch (e: RuntimeException) {
             Result.failure(e)
@@ -433,7 +483,9 @@ class SonyPtpDriver internal constructor(
                 response.isOk && data != null -> {
                     failures = 0
                     val slice = SonySdio.extractLiveViewJpeg(data)
-                    if (slice != null) {
+                    if (slice == null) {
+                        noteLiveViewError("sem JPEG em ${data.size} bytes")
+                    } else {
                         crc.reset()
                         crc.update(data, slice.offset, slice.length)
                         // a câmera devolve o mesmo quadro se for consultada antes do próximo: não conta duas vezes
@@ -444,10 +496,14 @@ class SonyPtpDriver internal constructor(
                     }
                 }
 
-                PtpResponseCode.isTransient(response.code) -> delay(LIVE_VIEW_RETRY_MS)
+                PtpResponseCode.isTransient(response.code) -> {
+                    noteLiveViewError(PtpResponseCode.name(response.code) + " (transitório)")
+                    delay(LIVE_VIEW_RETRY_MS)
+                }
 
                 else -> {
                     failures++
+                    noteLiveViewError(if (response.isOk) "OK sem dados" else PtpResponseCode.name(response.code))
                     delay((LIVE_VIEW_RETRY_MS * failures).coerceAtMost(LIVE_VIEW_MAX_BACKOFF_MS))
                 }
             }
@@ -455,6 +511,14 @@ class SonyPtpDriver internal constructor(
             if (elapsedMs < settings.liveViewMinIntervalMs) delay(settings.liveViewMinIntervalMs - elapsedMs)
         }
     }
+
+    /** Erro do live view; o mesmo texto repetido (a câmera ocupada a 60 Hz) não reescreve a hora a cada quadro. */
+    private fun noteLiveViewError(detail: String) {
+        val message = "GetObject 0xFFFFC002 (live view): $detail"
+        if (_driverDiagnostics.value.lastError?.message != message) noteError(message)
+    }
+
+    private fun versionText(version: Int): String = "%d.%02d".format(version / VERSION_DIVISOR, version % VERSION_DIVISOR)
 
     private companion object {
         const val EVENT_BUFFER = 32
@@ -473,6 +537,8 @@ class SonyPtpDriver internal constructor(
         const val LIVE_VIEW_TIMEOUT_MS = 2_000
         const val LIVE_VIEW_RETRY_MS = 30L
         const val LIVE_VIEW_MAX_BACKOFF_MS = 1_000L
+        const val VERSION_DIVISOR = 100
+        const val PROPERTIES_SOURCE = "SDIOGetAllExtDevicePropInfo (0x9209)"
     }
 }
 

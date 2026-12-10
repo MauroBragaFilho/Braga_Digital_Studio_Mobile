@@ -82,6 +82,27 @@ object PtpDataType {
     fun isArray(type: Int): Boolean = type != STRING && (type and ARRAY_FLAG) != 0 && scalarSize(type and ARRAY_FLAG.inv()) != null
 
     fun isKnown(type: Int): Boolean = type == STRING || scalarSize(type) != null || isArray(type)
+
+    /** Nome do tipo para o diagnóstico: "UINT16", "AINT8" (array), "STR"; o código em hex se for desconhecido. */
+    fun name(type: Int): String = when {
+        type == STRING -> "STR"
+        isArray(type) -> "A" + name(type and ARRAY_FLAG.inv())
+        else -> scalarName(type) ?: "0x%04X".format(type)
+    }
+
+    private fun scalarName(type: Int): String? = when (type) {
+        INT8 -> "INT8"
+        UINT8 -> "UINT8"
+        INT16 -> "INT16"
+        UINT16 -> "UINT16"
+        INT32 -> "INT32"
+        UINT32 -> "UINT32"
+        INT64 -> "INT64"
+        UINT64 -> "UINT64"
+        INT128 -> "INT128"
+        UINT128 -> "UINT128"
+        else -> null
+    }
 }
 
 /** Falha de transporte (USB): a sessão não serve mais. */

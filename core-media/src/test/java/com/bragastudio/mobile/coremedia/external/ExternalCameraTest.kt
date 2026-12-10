@@ -1,6 +1,7 @@
 package com.bragastudio.mobile.coremedia.external
 
 import android.view.Surface
+import com.bragastudio.mobile.camera.api.DriverError
 import com.bragastudio.mobile.camera.api.DriverState
 import com.bragastudio.mobile.core.domain.VideoSources
 import com.bragastudio.mobile.corecapture.domain.CaptureDevice
@@ -80,7 +81,7 @@ class ExternalCameraTest {
     fun hubWaitsForACameraConnectsAndReleasesItOnDetach() = runTest {
         val usb = FakeUsbAccess()
         val factory = FakeFactory()
-        val hub = ExternalCameraHub(usb, listOf(factory), StandardTestDispatcher(testScheduler))
+        val hub = ExternalCameraHub(usb, listOf(factory), StandardTestDispatcher(testScheduler), wallClockMs = { 7L })
         val connecting = async { hub.connect() }
         runCurrent()
         assertTrue(usb.watching)
@@ -100,6 +101,7 @@ class ExternalCameraTest {
         assertTrue(factory.drivers.single().closed)
         assertNull(hub.activeDriver.value)
         assertTrue(hub.status.value is ExternalCameraStatus.Failed)
+        assertEquals(DriverError("Câmera solta: Câmera desconectada do USB", 7L), hub.lastFailure.value)
         hub.disconnect()
         assertEquals(ExternalCameraStatus.Idle, hub.status.value)
     }
@@ -108,12 +110,14 @@ class ExternalCameraTest {
     fun hubReportsFailureAndRetriesWhenTheUsbChanges() = runTest {
         val usb = FakeUsbAccess()
         val factory = FakeFactory(failWith = IOException("Ajuste Conexão USB para PC Remote"))
-        val hub = ExternalCameraHub(usb, listOf(factory), StandardTestDispatcher(testScheduler))
+        val hub = ExternalCameraHub(usb, listOf(factory), StandardTestDispatcher(testScheduler), wallClockMs = { 42L })
+        assertNull(hub.lastFailure.value)
         usb.devices.value = listOf(camera("x"))
         runCurrent()
         val connecting = async { hub.connect() }
         runCurrent()
         assertEquals(ExternalCameraStatus.Failed("Ajuste Conexão USB para PC Remote"), hub.status.value)
+        assertEquals(DriverError("Falha ao conectar: Ajuste Conexão USB para PC Remote", 42L), hub.lastFailure.value)
         assertTrue(usb.pipes.single().closed)
 
         factory.failWith = null
@@ -149,10 +153,15 @@ class ExternalCameraTest {
         runCurrent()
         assertEquals(30, device.effectiveFps.value)
         assertEquals(90, sinks.single().frames)
+        val stats = device.liveViewStats.value
+        assertEquals(30, stats.publishedFps)
+        assertTrue("fps medido ${stats.measuredFps}", stats.measuredFps in 25.0..35.0)
+        assertTrue(stats.framesDrawn in 60L..90L)
 
         device.stop()
         assertEquals(CaptureState.IDLE, device.state.value)
         assertEquals(0, device.effectiveFps.value)
+        assertEquals(LiveViewStats(), device.liveViewStats.value)
         assertTrue(sinks.single().closed)
         assertTrue(driver.live!!.stopped)
         assertEquals(1, connector.disconnects)

@@ -6,12 +6,17 @@ import com.bragastudio.mobile.camera.api.CameraAction
 import com.bragastudio.mobile.camera.api.CameraControlDriver
 import com.bragastudio.mobile.camera.api.CameraIdentity
 import com.bragastudio.mobile.camera.api.Capability
+import com.bragastudio.mobile.camera.api.DriverDiagnostics
 import com.bragastudio.mobile.camera.api.PropertyId
 import com.bragastudio.mobile.camera.api.PropertyState
 import com.bragastudio.mobile.camera.api.RawProperty
+import com.bragastudio.mobile.coremedia.external.ExternalCameraCaptureDevice
 import com.bragastudio.mobile.coremedia.external.ExternalCameraHub
 import com.bragastudio.mobile.coremedia.external.ExternalCameraStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -28,7 +33,10 @@ import kotlinx.coroutines.launch
 /** Estado e comandos da câmera digital por USB para o painel do Monitor (qualquer driver). */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class ExternalCameraViewModel @Inject constructor(private val hub: ExternalCameraHub) : ViewModel() {
+class ExternalCameraViewModel @Inject constructor(
+    private val hub: ExternalCameraHub,
+    private val device: ExternalCameraCaptureDevice,
+) : ViewModel() {
 
     val status: StateFlow<ExternalCameraStatus> = hub.status
 
@@ -62,6 +70,31 @@ class ExternalCameraViewModel @Inject constructor(private val hub: ExternalCamer
     fun focusStep(steps: Int) = act { it.perform(CameraAction.ManualFocusStep(steps)) }
 
     fun retry() = hub.retry()
+
+    /**
+     * Diagnóstico completo em texto plano (botão "Copiar diagnóstico"), lido direto do driver ativo e do
+     * hub no instante da cópia, mesmo com o painel recém-aberto.
+     */
+    fun diagnosticReport(nowMs: Long = System.currentTimeMillis()): String {
+        val driver = hub.activeDriver.value
+        val input = ExternalCameraDiagnosticsReport.Input(
+            generatedAtMs = nowMs,
+            status = hub.status.value,
+            identity = driver?.identity,
+            driverState = driver?.state?.value,
+            captureState = device.state.value,
+            liveView = device.liveViewStats.value,
+            capabilities = driver?.capabilities?.value.orEmpty(),
+            properties = driver?.properties?.value.orEmpty(),
+            driver = driver?.driverDiagnostics?.value ?: DriverDiagnostics(),
+            rawProperties = driver?.diagnostics?.value.orEmpty(),
+            hubFailure = hub.lastFailure.value,
+            registeredDrivers = hub.driverIds,
+        )
+        return ExternalCameraDiagnosticsReport.format(input, ::formatTime)
+    }
+
+    private fun formatTime(epochMs: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(epochMs))
 
     private fun act(command: suspend (CameraControlDriver) -> Result<Unit>) {
         val driver = hub.activeDriver.value ?: return

@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,7 +99,7 @@ class SonyPtpDriverTest {
 
     private fun TestScope.driverFor(camera: FakeZvE10): SonyPtpDriver {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val settings = SonyPtpDriver.Settings(clockNs = { testScheduler.currentTime * 1_000_000 })
+        val settings = SonyPtpDriver.Settings(clockNs = { testScheduler.currentTime * 1_000_000 }, wallClockMs = { WALL_CLOCK_MS + testScheduler.currentTime })
         return SonyPtpDriver(PtpSession(camera.device), usbDevice, settings, dispatcher)
     }
 
@@ -132,6 +133,57 @@ class SonyPtpDriverTest {
             )
             assertTrue(Capability.REC_ON_CAMERA in driver.capabilities.value)
             assertTrue(Capability.MANUAL_FOCUS_STEP !in driver.capabilities.value)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun diagnosticsCarryProtocolBatteryAndStorageRaw() = runTest {
+        val camera = FakeZvE10()
+        val driver = driverFor(camera)
+        try {
+            driver.connect()
+            val diagnostics = driver.driverDiagnostics.value
+            assertEquals("PTP com extensão SDIO 3.00", diagnostics.protocol)
+            assertEquals("SDIOGetAllExtDevicePropInfo (0x9209)", diagnostics.propertiesSource)
+            assertEquals("0xD218 = 76% (0x4C), INT8 (0x0001), getSet=0 isEnabled=1", diagnostics.batteryRaw)
+            assertEquals(
+                "GetStorageIDs: [0x00010001]; 0x00010001 livre 100000000000 B de 128000000000 B, tipo 0x0004, acesso 0, rótulo \"SD\"",
+                diagnostics.storageRaw,
+            )
+            assertNull(diagnostics.lastError)
+            val iso = driver.diagnostics.value.first { it.code == SonyPtp.PROP_ISO }
+            assertEquals("UINT32 (0x0006)", iso.dataType)
+            assertEquals(1, iso.isEnabled)
+        } finally {
+            driver.close()
+        }
+    }
+
+    @Test
+    fun refusedStorageAndBusyLiveViewAreRecorded() = runTest {
+        val camera = FakeZvE10()
+        val inner = camera.device.handler
+        camera.device.handler = {
+            when (it.code) {
+                PtpOperation.GET_STORAGE_IDS -> FakePtpDevice.Reply(PtpResponseCode.OPERATION_NOT_SUPPORTED)
+                PtpOperation.GET_OBJECT -> FakePtpDevice.Reply(PtpResponseCode.DEVICE_BUSY)
+                else -> inner(it)
+            }
+        }
+        val driver = driverFor(camera)
+        try {
+            driver.connect()
+            assertEquals("GetStorageIDs recusado: OperationNotSupported", driver.driverDiagnostics.value.storageRaw)
+            driver.liveView().start { }
+            advanceTimeBy(100)
+            runCurrent()
+            val error = driver.driverDiagnostics.value.lastError
+            assertEquals("GetObject 0xFFFFC002 (live view): DeviceBusy (transitório)", error?.message)
+            // o mesmo erro repetido não troca a hora do primeiro
+            assertTrue(error!!.atEpochMs < WALL_CLOCK_MS + 100)
+            driver.liveView().stop()
         } finally {
             driver.close()
         }
@@ -263,8 +315,13 @@ class SonyPtpDriverTest {
             throw AssertionError("deveria falhar")
         } catch (e: java.io.IOException) {
             assertTrue(e.message!!.contains("PC Remote"))
+            assertEquals("Conexão: Operação 0x9201 recusada: OperationNotSupported", driver.driverDiagnostics.value.lastError?.message)
         } finally {
             driver.close()
         }
+    }
+
+    private companion object {
+        const val WALL_CLOCK_MS = 1_765_000_000_000L
     }
 }

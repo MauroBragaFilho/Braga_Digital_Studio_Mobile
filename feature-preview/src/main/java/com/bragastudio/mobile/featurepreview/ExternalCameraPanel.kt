@@ -1,5 +1,8 @@
 package com.bragastudio.mobile.featurepreview
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +53,7 @@ import com.bragastudio.mobile.camera.api.PropertyId
 import com.bragastudio.mobile.camera.api.PropertyState
 import com.bragastudio.mobile.camera.api.RawProperty
 import com.bragastudio.mobile.coremedia.external.ExternalCameraStatus
+import kotlinx.coroutines.delay
 
 /**
  * Chip da câmera digital por USB (qualquer marca com driver): modelo, bateria e cartão. Tocar abre o
@@ -106,6 +112,15 @@ private fun ExternalCameraPanel(viewModel: ExternalCameraViewModel, modifier: Mo
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     var showDiagnostics by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(COPIED_FEEDBACK_MS)
+            copied = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -154,8 +169,20 @@ private fun ExternalCameraPanel(viewModel: ExternalCameraViewModel, modifier: Mo
                 .minimumInteractiveComponentSize()
                 .hudClickable(onClick = { showDiagnostics = !showDiagnostics }),
         )
+        PanelButton(
+            if (copied) "Diagnóstico copiado" else "Copiar diagnóstico",
+            active = false,
+            onClick = { copied = copyToClipboard(context, CLIP_LABEL, viewModel.diagnosticReport()) },
+        )
         if (showDiagnostics) diagnostics.forEach { DiagnosticLine(it) }
     }
+}
+
+/** Copia [text] como texto plano; false se o serviço de área de transferência não estiver disponível. */
+private fun copyToClipboard(context: Context, label: String, text: String): Boolean {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    return true
 }
 
 @Composable
@@ -193,7 +220,7 @@ private fun PanelButton(label: String, active: Boolean = false, onClick: () -> U
 @Composable
 private fun DiagnosticLine(property: RawProperty) {
     Text(
-        "0x%04X %s: %s%s".format(property.code, property.name, property.value, if (property.writable) " (RW)" else ""),
+        ExternalCameraDiagnosticsReport.property(property),
         color = Color.White.copy(alpha = 0.7f),
         fontSize = 10.sp,
     )
@@ -221,3 +248,5 @@ internal fun ExternalCameraOverlay(overlay: ExternalCameraMessages.Overlay, onRe
 }
 
 private const val FOCUS_STEP = 3
+private const val COPIED_FEEDBACK_MS = 2_000L
+private const val CLIP_LABEL = "Diagnóstico da câmera USB"

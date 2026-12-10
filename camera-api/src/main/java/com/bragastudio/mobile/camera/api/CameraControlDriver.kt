@@ -1,7 +1,9 @@
 package com.bragastudio.mobile.camera.api
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Quem é a câmera conectada. */
 data class CameraIdentity(
@@ -74,9 +76,40 @@ sealed interface CameraEvent {
 data class RawProperty(
     val code: Int,
     val name: String,
+    /** Valor atual legível; quando há tradução, o valor cru vem junto entre parênteses. */
     val value: String,
     val writable: Boolean,
+    /** Tipo de dado do protocolo (ex.: "UINT16 (0x0004)"); null se o driver não informa. */
+    val dataType: String? = null,
+    /** Flag crua de leitura/escrita informada pela câmera. */
+    val getSet: Int? = null,
+    /** Flag crua de habilitação informada pela câmera (isEnabled). */
+    val isEnabled: Int? = null,
+    /** Valores aceitos, resumidos (ex.: "lista 31: 0x64, 0x7D, ..., 0x6400" ou "faixa 2500..9900 passo 100"). */
+    val supported: String? = null,
 )
+
+/** Falha de protocolo ou de USB registrada pelo driver ou pelo hub. [atEpochMs] é a hora do relógio de parede. */
+data class DriverError(val message: String, val atEpochMs: Long)
+
+/**
+ * Estado cru do driver para o diagnóstico copiável, sem tradução para a UI. Os textos vêm prontos do
+ * driver (o app só os junta), para o app não conhecer códigos de fabricante.
+ */
+data class DriverDiagnostics(
+    /** Protocolo e versão (ex.: "PTP com extensão 3.00"). */
+    val protocol: String? = null,
+    /** De onde vem a lista de propriedades cruas (operação e código). */
+    val propertiesSource: String? = null,
+    /** Bateria como a câmera informa (código, valor cru, tipo e flags). */
+    val batteryRaw: String? = null,
+    /** Cartão como a câmera informa (ids, bytes livres e capacidade) ou a recusa dela. */
+    val storageRaw: String? = null,
+    /** Último erro de protocolo ou de USB. */
+    val lastError: DriverError? = null,
+)
+
+private val NO_DRIVER_DIAGNOSTICS: StateFlow<DriverDiagnostics> = MutableStateFlow(DriverDiagnostics()).asStateFlow()
 
 /**
  * Controle de uma câmera conectada. Fica ao lado do `CaptureDevice` do app: o controle (propriedades,
@@ -97,6 +130,9 @@ interface CameraControlDriver : AutoCloseable {
 
     /** Todas as propriedades cruas do fabricante (diagnóstico); vazio se o driver não expõe. */
     val diagnostics: StateFlow<List<RawProperty>>
+
+    /** Bateria, cartão e último erro em forma crua (diagnóstico); vazio se o driver não expõe. */
+    val driverDiagnostics: StateFlow<DriverDiagnostics> get() = NO_DRIVER_DIAGNOSTICS
 
     suspend fun set(id: PropertyId, value: PropertyValue): Result<Unit>
 

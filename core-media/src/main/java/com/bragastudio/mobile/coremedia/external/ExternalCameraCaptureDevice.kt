@@ -83,6 +83,12 @@ class LiveFpsEstimator(
     }
 }
 
+/**
+ * Medição do live view para o diagnóstico: fps medido (quadros desenhados por segundo, sem arredondar),
+ * o fps publicado ao grafo e os quadros desenhados desde que o live view abriu.
+ */
+data class LiveViewStats(val measuredFps: Double = 0.0, val publishedFps: Int = 0, val framesDrawn: Long = 0)
+
 /** Regras puras do tamanho da Surface de entrada (o canvas desenha nela a cada quadro). */
 object ExternalSourceSize {
     private const val MAX_WIDTH = 1920
@@ -144,6 +150,11 @@ class ExternalCameraCaptureDevice(
     @Volatile var framesDrawn: Long = 0
         private set
 
+    private val _liveViewStats = MutableStateFlow(LiveViewStats())
+
+    /** Fps medido e quadros desenhados, atualizados a cada segundo enquanto o live view roda. */
+    val liveViewStats: StateFlow<LiveViewStats> = _liveViewStats.asStateFlow()
+
     override suspend fun start(vararg surfaces: Surface) {
         val surface = surfaces.firstOrNull() ?: return
         lifecycle.withLock {
@@ -196,13 +207,16 @@ class ExternalCameraCaptureDevice(
         synchronized(meter) { meter.reset() }
         estimator.reset()
         _effectiveFps.value = 0
+        _liveViewStats.value = LiveViewStats(framesDrawn = framesDrawn)
     }
 
     private suspend fun publishFps() {
         while (currentCoroutineContext().isActive) {
             delay(FPS_TICK_MS)
             val measured = synchronized(meter) { meter.fps(clockNs()) }
-            _effectiveFps.value = estimator.update(measured, configuredFps)
+            val published = estimator.update(measured, configuredFps)
+            _effectiveFps.value = published
+            _liveViewStats.value = LiveViewStats(measured, published, framesDrawn)
         }
     }
 
@@ -223,6 +237,7 @@ class ExternalCameraCaptureDevice(
         releaseStream()
         withContext(NonCancellable) { connector.disconnect() }
         framesDrawn = 0
+        _liveViewStats.value = LiveViewStats()
         _state.value = CaptureState.IDLE
     }
 

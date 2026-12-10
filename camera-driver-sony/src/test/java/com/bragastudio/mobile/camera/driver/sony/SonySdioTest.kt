@@ -101,6 +101,39 @@ class SonySdioTest {
     }
 
     @Test
+    fun diagnosticsSplitTypeFlagsCurrentAndSupportedValues() {
+        val props = SonyFixtures.zvE10Props()
+        props += SonyFixtures.Prop(0xD2AB, PtpDataType.UINT8, 3, (1L..10L).toList(), getSet = 0, enabled = 2)
+        val diagnostics = SonyProperties.diagnostics(SonySdio.parseAllPropInfo(SonyFixtures.allProps(props, dual = true), version = 300)).associateBy { it.code }
+
+        val iso = diagnostics.getValue(SonyPtp.PROP_ISO)
+        assertEquals("ISO", iso.name)
+        assertEquals("400 (0x190)", iso.value)
+        assertEquals("UINT32 (0x0006)", iso.dataType)
+        assertEquals(1, iso.getSet)
+        assertEquals(1, iso.isEnabled)
+        assertTrue(iso.writable)
+        assertEquals("lista 6: 0xFFFFFF, 0x64, 0xC8, 0x190, 0x320, 0x640", iso.supported)
+
+        val bias = diagnostics.getValue(SonyPtp.PROP_EXPOSURE_BIAS)
+        assertEquals("-0.3 EV (0xFED4)", bias.value)
+        assertEquals("INT16 (0x0003)", bias.dataType)
+
+        assertEquals("faixa 2500..9900 passo 100", diagnostics.getValue(SonyPtp.PROP_COLOR_TEMPERATURE).supported)
+        assertEquals("sem lista", diagnostics.getValue(SonyPtp.PROP_BATTERY_LEVEL).supported)
+
+        // código desconhecido: só o cru; lista longa resumida (6 primeiros, "..." e o último)
+        val unknown = diagnostics.getValue(0xD2AB)
+        assertEquals("0xD2AB", unknown.name)
+        assertEquals("0x3", unknown.value)
+        assertEquals(2, unknown.isEnabled)
+        assertFalse(unknown.writable)
+        assertEquals("lista 10: 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, ..., 0xA", unknown.supported)
+        assertEquals("AUINT16", PtpDataType.name(PtpDataType.ARRAY_FLAG or PtpDataType.UINT16))
+        assertEquals("STR", PtpDataType.name(PtpDataType.STRING))
+    }
+
+    @Test
     fun valueCodecsAreSymmetric() {
         assertEquals(PropertyValue.Auto, SonyProperties.decodeIso(SonyPtp.ISO_AUTO))
         assertEquals(PropertyValue.Text("3200 NR"), SonyProperties.decodeIso(0x01000C80))

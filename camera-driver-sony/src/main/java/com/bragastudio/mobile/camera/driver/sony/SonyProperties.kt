@@ -143,23 +143,54 @@ object SonyProperties {
     }
 
     fun diagnostics(descs: Collection<SonyPropDesc>): List<RawProperty> = descs.sortedBy { it.code }.map { desc ->
-        val id = codes.entries.firstOrNull { it.value == desc.code }?.key
-        val raw = desc.currentRaw
-        val bits = raw?.let { unsigned(it, desc.dataType) }
-        val current = desc.current
-        // sem String.format no texto: valores como "76%" quebrariam o formatador
-        val text = when {
-            id != null && raw != null && bits != null -> PropertyFormat.text(decode(id, raw)) + " (" + hex(bits) + ")"
-            bits != null -> hex(bits)
-            current is PtpValue.Text -> current.value
-            else -> current.toString()
-        }
         RawProperty(
             code = desc.code,
             name = SonyPtp.propertyName(desc.code),
-            value = text + " · tipo " + hex(desc.dataType.toLong(), digits = 4) + " · " + desc.getSet + "/" + desc.isEnabled,
+            value = currentText(desc),
             writable = desc.writable,
+            dataType = typeText(desc.dataType),
+            getSet = desc.getSet,
+            isEnabled = desc.isEnabled,
+            supported = supportedSummary(desc),
         )
+    }
+
+    /** Valor atual: traduzido com o cru entre parênteses ("800 (0x320)") ou só o cru. */
+    fun currentText(desc: SonyPropDesc): String {
+        val id = codes.entries.firstOrNull { it.value == desc.code }?.key
+        val raw = desc.currentRaw
+        // sem String.format no texto: valores como "76%" quebrariam o formatador
+        return when {
+            id != null && raw != null -> PropertyFormat.text(decode(id, raw)) + " (" + hex(unsigned(raw, desc.dataType)) + ")"
+            else -> valueText(desc.current, desc.dataType)
+        }
+    }
+
+    /** "UINT16 (0x0004)". */
+    fun typeText(type: Int): String = PtpDataType.name(type) + " (" + hex(type.toLong(), digits = 4) + ")"
+
+    /** Valores aceitos, resumidos: faixa em decimal; lista com a contagem, os primeiros e o último, em hex. */
+    fun supportedSummary(desc: SonyPropDesc): String = when (desc.formFlag) {
+        SonyPropDesc.FORM_RANGE -> desc.range?.let { "faixa ${it.min}..${it.max} passo ${it.step}" } ?: "faixa"
+
+        SonyPropDesc.FORM_ENUM -> {
+            val values = "lista " + listSummary(desc.values, desc.dataType)
+            if (desc.setValues.isEmpty() || desc.setValues == desc.values) values else values + "; set " + listSummary(desc.setValues, desc.dataType)
+        }
+
+        else -> "sem lista"
+    }
+
+    private fun listSummary(values: List<PtpValue>, type: Int): String {
+        val texts = values.map { valueText(it, type) }
+        val shown = if (texts.size <= LIST_SHOWN + 1) texts else texts.take(LIST_SHOWN) + "..." + texts.last()
+        return "${values.size}: " + shown.joinToString(", ")
+    }
+
+    private fun valueText(value: PtpValue, type: Int): String = when (value) {
+        is PtpValue.Number -> hex(unsigned(value.value, type))
+        is PtpValue.Text -> "\"" + value.value + "\""
+        is PtpValue.Array -> "[" + value.values.joinToString(", ") { hex(unsigned(it, type and PtpDataType.ARRAY_FLAG.inv())) } + "]"
     }
 
     /** Bits do valor no tamanho do tipo (−300 em INT16 vira 0xFED4). */
@@ -168,5 +199,8 @@ object SonyProperties {
         return if (size >= Long.SIZE_BYTES) value else value and ((1L shl (size * Byte.SIZE_BITS)) - 1)
     }
 
-    private fun hex(value: Long, digits: Int = 0): String = "0x" + java.lang.Long.toHexString(value).uppercase().padStart(digits, '0')
+    fun hex(value: Long, digits: Int = 0): String = "0x" + java.lang.Long.toHexString(value).uppercase().padStart(digits, '0')
+
+    /** Quantos valores da lista aparecem antes do "..." (mais o último). */
+    private const val LIST_SHOWN = 6
 }
